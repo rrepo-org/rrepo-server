@@ -3,7 +3,7 @@ use std::path::Path;
 use cliclack_file_autocompletion::FileAutocompleteExt;
 use rrepo_server::repository::{
     self,
-    upload::{Hints, Upload},
+    upload::{ArtifactKind, RequestedTarget, Upload},
 };
 
 use crate::{
@@ -59,34 +59,33 @@ fn prepare(mut options: UploadArgs) -> Result<(Vec<Upload>, bool), Error> {
     }
     let mut inputs = Vec::new();
     for path in options.files {
-        let mut hints = Hints {
-            kind: options.kind.clone(),
+        let mut requested = RequestedTarget {
+            kind: options.kind,
             platform: options.platform.clone(),
             r_series: options.r_series.clone(),
         };
         loop {
-            match repository::upload::prepare(path.clone(), &hints) {
+            match repository::upload::prepare(path.clone(), &requested) {
                 Ok(input) => {
                     inputs.push(input);
                     break;
                 }
-                Err(repository::Error::MissingHint { field, .. }) if cli::interactive() => {
+                Err(repository::Error::MissingTargetField { field, .. }) if cli::interactive() => {
                     let label = format!("{}: {field}", path.display());
-                    let answer = match field {
-                        "kind" => cliclack::select(label)
-                            .item("source", "Source", "")
-                            .item("windows", "Windows binary", "")
-                            .item("macos", "macOS binary", "")
-                            .item("linux", "Linux binary", "")
-                            .interact()?
-                            .to_owned(),
-                        _ => cliclack::input(label).interact()?,
-                    };
                     match field {
-                        "kind" => hints.kind = Some(answer),
-                        "platform" => hints.platform = Some(answer),
-                        "r-series" => hints.r_series = Some(answer),
-                        _ => unreachable!("repository requested an unknown target hint"),
+                        "kind" => {
+                            requested.kind = Some(
+                                cliclack::select(label)
+                                    .item(ArtifactKind::Source, "Source", "")
+                                    .item(ArtifactKind::Windows, "Windows binary", "")
+                                    .item(ArtifactKind::Macos, "macOS binary", "")
+                                    .item(ArtifactKind::Linux, "Linux binary", "")
+                                    .interact()?,
+                            )
+                        }
+                        "platform" => requested.platform = Some(cliclack::input(label).interact()?),
+                        "r-series" => requested.r_series = Some(cliclack::input(label).interact()?),
+                        _ => unreachable!("repository requested an unknown target field"),
                     }
                 }
                 Err(error) => return Err(error.into()),

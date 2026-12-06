@@ -60,7 +60,7 @@ pub const BINARIES: &[(&str, &str, &str, &str, &str, &str)] = &[
         "087ab51d9390c18cada142ca8367f3f5f95c8ef659a97d51ad742c5df996a63e",
         "cdd485dcf74f47d977a0cab4e04848e072668ca9eb85147de99ddb544aa334de",
         "packages/binary/linux-ubuntu-24.04-x86_64/4.5/sentry.sdk/0.1.1/sentry.sdk_0.1.1_R_x86_64-pc-linux-gnu.tar.gz",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5",
+        "/bin/linux/ubuntu-24.04-x86_64/4.5/src/contrib",
         "indexes/binary/linux-ubuntu-24.04-x86_64/4.5",
     ),
     // Release: https://github.com/finccam/sentry-sdk-r/releases/download/v0.1.1/binary-windows-x86_64-4.5.2.zip
@@ -132,7 +132,7 @@ pub const BINARIES: &[(&str, &str, &str, &str, &str, &str)] = &[
         "40ce204f134a0e1fc39c43536d752ec5e9c30f696496c866938c808e9d642988",
         "a9d7e2b7c22e3037f7f7670abdc357af058dde8fa8e6676f6bd7cc74145af45b",
         "packages/binary/linux-ubuntu-24.04-x86_64/4.5/azidentity/1.1.0/azidentity_1.1.0_R_x86_64-pc-linux-gnu.tar.gz",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5",
+        "/bin/linux/ubuntu-24.04-x86_64/4.5/src/contrib",
         "indexes/binary/linux-ubuntu-24.04-x86_64/4.5",
     ),
     // Release: https://github.com/finccam/azure-identity-r/releases/download/v1.1.0/binary-ubuntu-24.04-x86_64-release.zip
@@ -144,7 +144,7 @@ pub const BINARIES: &[(&str, &str, &str, &str, &str, &str)] = &[
         "e197e92d93883120944889a52aa68a0bec0157270b097a488e6db73e6db4e00c",
         "4db225cad7b04cfa95e7c2f6658a6c174165d4045f221e1eff7d434025c2d2d9",
         "packages/binary/linux-ubuntu-24.04-x86_64/4.6/azidentity/1.1.0/azidentity_1.1.0_R_x86_64-pc-linux-gnu.tar.gz",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.6",
+        "/bin/linux/ubuntu-24.04-x86_64/4.6/src/contrib",
         "indexes/binary/linux-ubuntu-24.04-x86_64/4.6",
     ),
     // Release: https://github.com/finccam/azure-identity-r/releases/download/v1.1.0/binary-windows-x86_64-oldrel-1.zip
@@ -204,7 +204,7 @@ pub const BINARIES: &[(&str, &str, &str, &str, &str, &str)] = &[
         "fd7a7a8d58539a0e227a49526cc7c166e5fdde00dc12342bddcbf85bebf19604",
         "6fdfdcc748f71108f232b37b0d4a88f16a9a82eb71828bd289c9571e088ccc9e",
         "packages/binary/linux-ubuntu-24.04-x86_64/4.5/azidentity/1.2.0/azidentity_1.2.0_R_x86_64-pc-linux-gnu.tar.gz",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5",
+        "/bin/linux/ubuntu-24.04-x86_64/4.5/src/contrib",
         "indexes/binary/linux-ubuntu-24.04-x86_64/4.5",
     ),
     // Release: https://github.com/finccam/azure-identity-r/releases/download/v1.2.0/binary-ubuntu-24.04-x86_64-release.zip
@@ -216,7 +216,7 @@ pub const BINARIES: &[(&str, &str, &str, &str, &str, &str)] = &[
         "10df8ee221b1a615f3dab977da5bb079ea3bf43a9ab52eb78223bc94639ea7f7",
         "bf091e63158e629d3c1f728f77e5c235f10db657ba724f47022d5d211b614353",
         "packages/binary/linux-ubuntu-24.04-x86_64/4.6/azidentity/1.2.0/azidentity_1.2.0_R_x86_64-pc-linux-gnu.tar.gz",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.6",
+        "/bin/linux/ubuntu-24.04-x86_64/4.6/src/contrib",
         "indexes/binary/linux-ubuntu-24.04-x86_64/4.6",
     ),
     // Release: https://github.com/finccam/azure-identity-r/releases/download/v1.2.0/binary-windows-x86_64-oldrel-1.zip

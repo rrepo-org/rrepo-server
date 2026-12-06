@@ -11,5 +11,6 @@ pub mod upload;
 
 pub use error::Error;
 use error::invalid;
-pub(crate) use layout::{IndexFormat, Platform, RSeries, Target};
+pub use layout::RSeries;
+pub(crate) use layout::{IndexFormat, Platform, Target};
 pub use rebuild::rebuild;

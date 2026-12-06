@@ -6,7 +6,7 @@ use target_lexicon::{Aarch64Architecture, Architecture, OperatingSystem, Triple}
 use super::{
     Error, invalid,
     layout::{Artifact, Platform, RSeries, Target},
-    upload::Hints,
+    upload::{ArtifactKind, RequestedTarget},
 };
 
 pub(super) fn parse(bytes: &[u8], key: &str) -> Result<Description, Error> {
@@ -53,51 +53,62 @@ fn built(record: &Description) -> Result<Option<(RSeries, Option<Triple>)>, Erro
     Ok(Some((series, triplet)))
 }
 
-pub(super) fn infer(path: &Path, record: &Description, hints: &Hints) -> Result<Target, Error> {
+pub(super) fn resolve(
+    path: &Path,
+    record: &Description,
+    requested: &RequestedTarget,
+) -> Result<Target, Error> {
     let label = path.display().to_string();
     let built = built(record)?;
     let triplet = built.as_ref().and_then(|(_, value)| value.as_ref());
     let detected = match triplet.map(|triplet| triplet.operating_system) {
-        Some(OperatingSystem::Windows) => Some("windows"),
-        Some(OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => Some("macos"),
-        Some(OperatingSystem::Linux) => Some("linux"),
+        Some(OperatingSystem::Windows) => Some(ArtifactKind::Windows),
+        Some(OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => Some(ArtifactKind::Macos),
+        Some(OperatingSystem::Linux) => Some(ArtifactKind::Linux),
         _ => match path.extension().and_then(|value| value.to_str()) {
-            Some("zip") => Some("windows"),
-            Some("tgz") => Some("macos"),
+            Some("zip") => Some(ArtifactKind::Windows),
+            Some("tgz") => Some(ArtifactKind::Macos),
             _ if path
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().contains("_R_")) =>
             {
-                Some("linux")
+                Some(ArtifactKind::Linux)
             }
-            _ if built.is_none() => Some("source"),
+            _ if built.is_none() => Some(ArtifactKind::Source),
             _ => None,
         },
     };
-    let kind = hints
+    let kind = requested
         .kind
-        .as_deref()
         .or(detected)
-        .ok_or_else(|| Error::MissingHint {
+        .ok_or_else(|| Error::MissingTargetField {
             path: label.clone(),
             field: "kind",
         })?;
-    if built.is_some() && detected.is_some_and(|detected| detected != kind) {
+    if detected.is_some_and(|detected| detected != kind) {
         return Err(invalid(&label, "--kind disagrees with archive metadata"));
+    }
+    if let (Some((detected, _)), Some(requested)) = (&built, &requested.r_series) {
+        if detected != requested {
+            return Err(invalid(
+                &label,
+                "--r-series disagrees with archive metadata",
+            ));
+        }
     }
     let r_series = || {
         built
             .as_ref()
             .map(|(series, _)| series.clone())
-            .or_else(|| hints.r_series.as_deref().and_then(RSeries::parse))
-            .ok_or_else(|| Error::MissingHint {
+            .or_else(|| requested.r_series.clone())
+            .ok_or_else(|| Error::MissingTargetField {
                 path: label.clone(),
                 field: "r-series",
             })
     };
     match kind {
-        "source" => Ok(Target::Source),
-        "windows" => match triplet.map(|triplet| triplet.architecture) {
+        ArtifactKind::Source => Ok(Target::Source),
+        ArtifactKind::Windows => match triplet.map(|triplet| triplet.architecture) {
             None | Some(Architecture::X86_64) => Ok(Target::Windows {
                 r_series: r_series()?,
             }),
@@ -106,29 +117,36 @@ pub(super) fn infer(path: &Path, record: &Description, hints: &Hints) -> Result<
                 "only Windows x86_64 binaries are supported",
             )),
         },
-        "macos" => Ok(Target::Macos {
-            platform: platform_hint(triplet.and_then(macos_platform), hints, &label)?,
+        ArtifactKind::Macos => Ok(Target::Macos {
+            platform: resolve_platform(triplet.and_then(macos_platform), requested, &label)?,
             r_series: r_series()?,
         }),
-        "linux" => Ok(Target::Linux {
-            platform: platform_hint(linux_directory_hint(path), hints, &label)?,
+        ArtifactKind::Linux => Ok(Target::Linux {
+            platform: resolve_platform(linux_directory_hint(path), requested, &label)?,
             r_series: r_series()?,
         }),
-        _ => Err(invalid(
-            &label,
-            "kind must be source, windows, macos, or linux",
-        )),
     }
 }
 
-fn platform_hint(inferred: Option<String>, hints: &Hints, label: &str) -> Result<Platform, Error> {
-    let platform =
-        inferred
-            .or_else(|| hints.platform.clone())
-            .ok_or_else(|| Error::MissingHint {
-                path: label.into(),
-                field: "platform",
-            })?;
+fn resolve_platform(
+    inferred: Option<String>,
+    requested: &RequestedTarget,
+    label: &str,
+) -> Result<Platform, Error> {
+    if let (Some(detected), Some(requested)) = (&inferred, &requested.platform) {
+        if detected != requested {
+            return Err(invalid(
+                label,
+                "--platform disagrees with archive metadata or directory",
+            ));
+        }
+    }
+    let platform = inferred
+        .or_else(|| requested.platform.clone())
+        .ok_or_else(|| Error::MissingTargetField {
+            path: label.into(),
+            field: "platform",
+        })?;
     Platform::parse(&platform).ok_or_else(|| invalid(label, "invalid platform"))
 }
 

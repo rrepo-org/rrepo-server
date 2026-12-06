@@ -75,7 +75,7 @@ HTTP contribution paths:
 | Source | `/src/contrib` | `<package>_<version>.tar.gz` |
 | Windows x86_64 | `/bin/windows/contrib/<r-series>` | `<package>_<version>.zip` |
 | macOS | `/bin/macosx/<platform>/contrib/<r-series>` | `<package>_<version>.tgz` |
-| Linux | `/bin/linux/<platform>/contrib/<r-series>` | `<package>_<version>[_R_<triplet>].tar.gz` |
+| Linux | `/bin/linux/<platform>/<r-series>/src/contrib` | `<package>_<version>[_R_<triplet>].tar.gz` |
 
 Each contribution path has **separately registered** `/PACKAGES`, `/PACKAGES.gz`,
 and `/<archive>` routes, all supporting GET and HEAD. Archive handlers do not
@@ -84,11 +84,28 @@ listing and download routes are not exposed.
 
 R series are numeric major/minor values such as `4.5` and `4.6`. macOS platform
 labels include `big-sur-arm64`, `big-sur-x86_64`, and `sonoma-arm64`; Linux labels
-include `ubuntu-24.04-x86_64`. Platform path components preserve the caller's
+include `noble-x86_64` (Ubuntu 24.04); existing labels such as
+`ubuntu-24.04-x86_64` remain valid. Platform path components preserve the caller's
 target choice. Windows and macOS paths follow the published
 [Windows](https://cran.r-project.org/bin/windows/contrib/) and
 [macOS](https://cran.r-project.org/bin/macosx/) CRAN layouts. The Linux namespace
-is this project's convention; it is not a standard CRAN binary repository URL.
+uses an explicit distribution/architecture label and R series, followed by
+R's usual `src/contrib` suffix. It follows the explicit-repository approach
+[documented by Posit](https://packagemanager.posit.co/__docs__/admin/serving-binaries.html),
+without user-agent negotiation. CRAN's Ubuntu APT repository is a different
+protocol; its `noble-cran40` name does not select an R minor series.
+
+For example, select a Linux binary repository in R with:
+
+```r
+options(repos = c(Rrepo = "https://repo.example/bin/linux/noble-x86_64/4.6"))
+install.packages("azidentity")
+```
+
+R appends `/src/contrib` to that base URL. Choose the distribution, architecture,
+and R series matching the client. The previous Linux
+`/bin/linux/<platform>/contrib/<r-series>` route is replaced; bucket keys remain
+unchanged. Windows, macOS, and source URLs are unchanged.
 
 Downloads preserve content type, length, and ETag. Write methods return 405.
 Missing indexes return 404; serving never constructs them on demand.
@@ -179,12 +196,14 @@ flags/environment as the server):
 
 ```sh
 rrepo-server upload package_1.0.tar.gz package_1.0.zip
-rrepo-server upload release/azidentity_*.tar.gz binaries/*/* --platform ubuntu-24.04-x86_64
+# For mixed batches, keep Linux archives under linux-<platform> directories:
+rrepo-server upload release/azidentity_*.tar.gz binaries/*/*
+# For a Linux-only batch, supply the platform explicitly:
+rrepo-server upload binaries/linux/* --platform noble-x86_64
 rrepo-server upload package_1.0.tar.gz --force
 rrepo-server upload
 
-rrepo-server delete src/contrib/package_1.0.tar.gz
-rrepo-server delete bin/windows/contrib/4.5/package_1.0.zip
+rrepo-server delete package 1.0
 rrepo-server delete
 ```
 
@@ -197,14 +216,23 @@ Each input is inspected before acquiring the writer lock. DESCRIPTION supplies
 package/version and, when present, the Built R series and platform triplet.
 Windows ZIP and macOS TGZ formats also identify their target families. Known
 Darwin 20/23 triplets map to the existing Big Sur/Sonoma repository labels;
-other macOS labels need a hint. Linux distribution cannot be inferred from its
+other macOS labels need an explicit platform. Linux distribution cannot be inferred from its
 triplet: pass `--platform`, or preserve a `linux-<platform>` parent directory.
 There is no GitHub-specific artifact-directory parser.
 
-`--kind source|windows|macos|linux`, `--platform`, and `--r-series` provide missing
-target information. Platform and R-series options are fallbacks; metadata already
-present is used for each file independently, allowing mixed batches. Fully
-specified commands do not prompt. With no upload files, Cliclack offers a path
+`--kind source|windows|macos|linux`, `--platform`, and `--r-series` are optional
+requested target values, resolved once into a definitive target during preparation.
+Kind is an enum, R series is typed, and platform labels remain strings. Supplied
+values fill missing information but conflicting detected values are errors;
+R-series compatibility is never inferred across series. `--kind` constrains every
+file, `--r-series` constrains binaries, and `--platform` constrains macOS/Linux
+packages. Sources have neither a binary platform nor R series, and Windows has a
+fixed x86_64 platform.
+
+For mixed macOS/Linux uploads, use `linux-noble-x86_64` parent directories for
+Linux archives instead of applying a Linux `--platform` to the macOS files too.
+For mixed R-series uploads, omit `--r-series` and use each archive's metadata.
+Fully specified commands do not prompt. With no upload files, Cliclack offers a path
 prompt with filesystem completion and an explicit replacement choice. Missing
 metadata prompts only when stdin and stderr are terminals. Noninteractive
 commands report missing information through miette instead of waiting for input.
@@ -219,11 +247,15 @@ It writes the archive and DESCRIPTION, then regenerates each affected target's
 PACKAGES and PACKAGES.gz once from saved sidecars. Other archives are not
 re-extracted, and other targets' indexes are not rewritten.
 
-Delete takes exact repository archive paths, or offers a searchable selection
-when invoked without paths in a terminal. It removes only the chosen archive
-and its DESCRIPTION, then refreshes affected target indexes, including empty
-indexes after deleting the last package. Missing artifacts are successful no-ops.
-No other versions or source/binary counterparts are implicitly deleted.
+Delete takes a package name and version, or offers a searchable package/version
+selection when invoked without arguments in a terminal. It removes that version's
+source and every binary build across platforms and R series, along with their
+DESCRIPTION sidecars. Other package names and versions are retained. Version
+matching uses the metadata crate's version equality.
+
+The matching archives are discovered while holding the writer lock. Each affected
+target's indexes are refreshed once, including empty indexes after deleting the
+last package. An absent package version is a successful no-op.
 
 These are direct storage CLI operations; HTTP remains read-only. Batch writes
 are not transactional. A failure once publication begins retains the lock and

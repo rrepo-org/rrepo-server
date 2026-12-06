@@ -13,10 +13,10 @@ pub enum Error {
     #[error("{0} already exists")]
     #[diagnostic(help("Pass --force to replace this artifact."))]
     Exists(String),
-    /// Archive metadata and supplied hints do not determine the target.
+    /// Archive metadata and requested values do not determine the target.
     #[error("{path}: missing {field}")]
     #[diagnostic(help("Supply --{field}, or run interactively to select it."))]
-    MissingHint { path: String, field: &'static str },
+    MissingTargetField { path: String, field: &'static str },
     /// Storage transport or service failure.
     #[error(transparent)]
     Storage(#[from] storage::Error),

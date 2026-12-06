@@ -152,9 +152,9 @@ async fn check_rejected_paths(http: &Client, base: &str) -> TestResult {
         "/bin/windows/contrib/4.5/missing_1.0.zip",
         "/bin/macosx/big-sur-arm64/contrib/4.5/sentry.sdk_0.1.1.zip",
         "/bin/macosx/big-sur%2Farm64/contrib/4.5/PACKAGES",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/sentry.sdk_0.1.1.zip",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/sentry.sdk_0.1.1_R_x86%2Fy.tar.gz",
-        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/PACKAGES.rds",
+        "/bin/linux/ubuntu-24.04-x86_64/4.5/src/contrib/sentry.sdk_0.1.1.zip",
+        "/bin/linux/ubuntu-24.04-x86_64/4.5/src/contrib/sentry.sdk_0.1.1_R_x86%2Fy.tar.gz",
+        "/bin/linux/ubuntu-24.04-x86_64/4.5/src/contrib/PACKAGES.rds",
     ] {
         assert_eq!(
             http.get(format!("{base}{path}")).send().await?.status(),

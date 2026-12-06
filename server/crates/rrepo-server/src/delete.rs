@@ -1,3 +1,4 @@
+use r_metadata::Version;
 use rrepo_server::repository;
 
 use crate::{
@@ -6,32 +7,42 @@ use crate::{
     connect,
 };
 
-pub(crate) async fn delete(args: &Args, mut paths: Vec<String>) -> Result<(), Error> {
-    if paths.is_empty() && !cli::interactive() {
+pub(crate) async fn delete(
+    args: &Args,
+    package: Option<String>,
+    version: Option<Version>,
+) -> Result<(), Error> {
+    if (package.is_none() || version.is_none()) && !cli::interactive() {
         return Err(Error::InputRequired(
-            "delete requires at least one repository archive path".into(),
+            "delete requires a package name and version".into(),
         ));
     }
     let storage = connect(args).await?;
-    if paths.is_empty() {
-        let choices = repository::delete::choices(&storage).await?;
-        if choices.is_empty() {
-            tracing::info!("repository has no archives to delete");
-            return Ok(());
-        }
-        paths = tokio::task::spawn_blocking(move || -> Result<Vec<String>, std::io::Error> {
-            cliclack::intro("Delete packages")?;
-            let mut select = cliclack::multiselect("Archives to delete").filter_mode();
-            for path in choices {
-                select = select.item(path.clone(), path, "");
+    let (package, version) = match (package, version) {
+        (Some(package), Some(version)) => (package, version),
+        _ => {
+            let choices = repository::delete::choices(&storage).await?;
+            if choices.is_empty() {
+                tracing::info!("repository has no packages to delete");
+                return Ok(());
             }
-            select.interact()
-        })
-        .await??;
-    }
-    let count = repository::delete::delete(&storage, &paths).await?;
+            tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
+                cliclack::intro("Delete a package version")?;
+                let mut select =
+                    cliclack::select("Package version to delete (source and all binaries)")
+                        .filter_mode();
+                for (package, version) in choices {
+                    let label = format!("{package} {version}");
+                    select = select.item((package, version), label, "");
+                }
+                select.interact()
+            })
+            .await??
+        }
+    };
+    let count = repository::delete::delete(&storage, &package, &version).await?;
     tracing::info!(
-        packages = count,
+        artifacts = count,
         "delete complete; affected indexes rebuilt"
     );
     Ok(())

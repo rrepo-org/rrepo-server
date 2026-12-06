@@ -28,7 +28,7 @@ pub(crate) enum Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct RSeries {
+pub struct RSeries {
     major: u32,
     minor: u32,
 }
@@ -47,6 +47,14 @@ impl RSeries {
 impl fmt::Display for RSeries {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+impl std::str::FromStr for RSeries {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value).ok_or("expected R major.minor series")
     }
 }
 
@@ -107,7 +115,7 @@ impl Target {
                 format!("bin/macosx/{platform}/contrib/{r_series}")
             }
             Self::Linux { platform, r_series } => {
-                format!("bin/linux/{platform}/contrib/{r_series}")
+                format!("bin/linux/{platform}/{r_series}/src/contrib")
             }
         }
     }
@@ -218,52 +226,6 @@ impl Artifact {
             version: version.parse().map_err(|e| invalid(filename, e))?,
             r_triplet,
         })
-    }
-
-    pub(super) fn from_repository_path(path: &str) -> Result<Self, Error> {
-        let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
-        let (target, filename) = match parts.as_slice() {
-            ["src", "contrib", filename] => (Target::Source, *filename),
-            ["bin", "windows", "contrib", series, filename] => (
-                Target::Windows {
-                    r_series: RSeries::parse(series)
-                        .ok_or_else(|| invalid(path, "invalid R series"))?,
-                },
-                *filename,
-            ),
-            [
-                "bin",
-                os @ ("macosx" | "linux"),
-                platform,
-                "contrib",
-                series,
-                filename,
-            ] => {
-                let platform =
-                    Platform::parse(platform).ok_or_else(|| invalid(path, "invalid platform"))?;
-                let r_series =
-                    RSeries::parse(series).ok_or_else(|| invalid(path, "invalid R series"))?;
-                (
-                    if *os == "macosx" {
-                        Target::Macos { platform, r_series }
-                    } else {
-                        Target::Linux { platform, r_series }
-                    },
-                    *filename,
-                )
-            }
-            _ => {
-                return Err(invalid(
-                    path,
-                    "expected a source or binary repository archive path",
-                ));
-            }
-        };
-        // Use the same filename acceptance rules as HTTP routing.
-        target
-            .archive_key(filename)
-            .ok_or_else(|| invalid(path, "invalid archive filename"))?;
-        Self::from_filename(target, filename)
     }
 
     pub(super) fn repository_path(&self) -> String {

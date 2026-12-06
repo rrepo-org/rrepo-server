@@ -19,7 +19,7 @@ pub(super) fn routes() -> Router<Storage> {
             get(macos),
         )
         .route(
-            "/bin/linux/{platform}/contrib/{r_series}/{archive}",
+            "/bin/linux/{platform}/{r_series}/src/contrib/{archive}",
             get(linux),
         )
 }

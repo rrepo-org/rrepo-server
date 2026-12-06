@@ -1,6 +1,8 @@
 use std::{io::IsTerminal, net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use r_metadata::Version;
+use rrepo_server::repository::{RSeries, upload::ArtifactKind};
 use rrepo_server::storage::{self, Storage};
 use url::Url;
 
@@ -42,10 +44,14 @@ pub(crate) struct Args {
 pub(crate) enum Command {
     /// Upload source and binary archives, inferring each artifact's target.
     Upload(UploadArgs),
-    /// Delete selected source or binary archive paths and refresh their indexes.
+    /// Delete a package version, including its source and all binary builds.
     Delete {
-        /// Repository paths, e.g. src/contrib/package_1.0.tar.gz. Prompt if omitted.
-        paths: Vec<String>,
+        /// Package name. Select interactively if omitted.
+        #[arg(requires = "version")]
+        package: Option<String>,
+        /// Package version to remove from every target.
+        #[arg(requires = "package")]
+        version: Option<Version>,
     },
     /// Show the current writer lock owner, without acquiring a lock.
     Lock,
@@ -66,15 +72,15 @@ pub(crate) struct UploadArgs {
     /// Replace existing artifacts; otherwise an existing destination is an error.
     #[arg(long)]
     pub(crate) force: bool,
-    /// Artifact kind when metadata is insufficient.
-    #[arg(long, value_parser = ["source", "windows", "macos", "linux"])]
-    pub(crate) kind: Option<String>,
-    /// Fallback platform, e.g. ubuntu-24.04-x86_64. Known targets are inferred per file.
+    /// Requested artifact kind; conflicting metadata is an error.
+    #[arg(long, value_enum)]
+    pub(crate) kind: Option<ArtifactKind>,
+    /// Requested macOS/Linux platform; conflicting metadata is an error.
     #[arg(long)]
     pub(crate) platform: Option<String>,
-    /// Fallback R major.minor series for binaries without build metadata.
+    /// Requested binary R major.minor series; conflicting metadata is an error.
     #[arg(long)]
-    pub(crate) r_series: Option<String>,
+    pub(crate) r_series: Option<RSeries>,
 }
 
 pub(crate) fn interactive() -> bool {

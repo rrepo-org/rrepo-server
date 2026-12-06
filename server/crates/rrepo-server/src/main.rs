@@ -51,7 +51,9 @@ async fn main() -> ExitCode {
             Some(Command::Lock) => show_lock(&args).await,
             Some(Command::Unlock) => unlock(&args).await,
             Some(Command::Upload(options)) => upload::upload(&args, options.clone()).await,
-            Some(Command::Delete { paths }) => delete::delete(&args, paths.clone()).await,
+            Some(Command::Delete { package, version }) => {
+                delete::delete(&args, package.clone(), version.clone()).await
+            }
         }
     };
     let result = if args.command.is_some() {

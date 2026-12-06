@@ -1,38 +1,56 @@
-//! Explicit source and binary artifact deletion.
+//! Package-version deletion across source and binary targets.
 
 use std::collections::BTreeSet;
+
+use r_metadata::Version;
 
 use super::{Error, layout::Artifact, lock::WriteLock, rebuild};
 use crate::storage::Storage;
 
-/// Lists existing archive paths for interactive selection, without acquiring a lock.
+/// Lists package/version pairs for interactive selection without acquiring a lock.
 ///
 /// # Errors
 /// Returns storage failures and invalid repository paths.
-pub async fn choices(storage: &Storage) -> Result<Vec<String>, Error> {
-    let mut paths = Vec::new();
+pub async fn choices(storage: &Storage) -> Result<Vec<(String, Version)>, Error> {
+    let mut packages = BTreeSet::new();
     for key in storage.list_keys("packages/").await? {
         if rebuild::is_archive(&key) {
-            paths.push(Artifact::parse(&key)?.repository_path());
+            let artifact = Artifact::parse(&key)?;
+            packages.insert((artifact.package().to_owned(), artifact.version().clone()));
         }
     }
-    paths.sort_unstable();
-    Ok(paths)
+    Ok(packages.into_iter().collect())
 }
 
-/// Deletes only the selected artifacts and sidecars, then refreshes their indexes.
-/// Already absent archives are harmless; other targets and versions are retained.
+/// Deletes a package version's source and all binary builds, then refreshes their indexes.
+/// Other packages and versions are retained. An absent version is a successful no-op.
 ///
 /// # Errors
-/// Rejects invalid paths. Publication failure retains the writer lock for recovery.
-pub async fn delete(storage: &Storage, paths: &[String]) -> Result<usize, Error> {
-    let artifacts: Vec<_> = paths
-        .iter()
-        .map(|path| Artifact::from_repository_path(path))
-        .collect::<Result<_, _>>()?;
+/// Publication failure retains the writer lock for recovery.
+pub async fn delete(storage: &Storage, package: &str, version: &Version) -> Result<usize, Error> {
     let lock = WriteLock::acquire(storage).await?;
-    let result = delete_locked(storage, &artifacts).await;
-    match result {
+    // Select under the lock so concurrent publishers cannot change the matching set.
+    let selected = async {
+        let mut artifacts = Vec::new();
+        for key in storage.list_keys("packages/").await? {
+            if rebuild::is_archive(&key) {
+                let artifact = Artifact::parse(&key)?;
+                if artifact.package() == package && artifact.version() == version {
+                    artifacts.push(artifact);
+                }
+            }
+        }
+        Ok::<_, Error>(artifacts)
+    }
+    .await;
+    let artifacts = match selected {
+        Ok(artifacts) => artifacts,
+        Err(error) => {
+            lock.release(storage).await?;
+            return Err(error);
+        }
+    };
+    match delete_locked(storage, &artifacts).await {
         Ok(count) => {
             lock.release(storage).await?;
             Ok(count)

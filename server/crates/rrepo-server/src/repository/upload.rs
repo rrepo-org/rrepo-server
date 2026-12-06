@@ -16,12 +16,21 @@ use super::{
 };
 use crate::storage::Storage;
 
-/// Fallback target information for metadata that cannot identify a repository.
+/// Kind of package archive requested for upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ArtifactKind {
+    Source,
+    Windows,
+    Macos,
+    Linux,
+}
+
+/// Optional constraints resolved against archive metadata before publication.
 #[derive(Clone, Default)]
-pub struct Hints {
-    pub kind: Option<String>,
+pub struct RequestedTarget {
+    pub kind: Option<ArtifactKind>,
     pub platform: Option<String>,
-    pub r_series: Option<String>,
+    pub r_series: Option<super::RSeries>,
 }
 
 /// One inspected local archive. Archive bytes are read individually during upload.
@@ -33,11 +42,11 @@ pub struct Upload {
 /// Inspects a local archive and resolves its destination without touching storage.
 ///
 /// # Errors
-/// Reports malformed archives, invalid metadata, and missing target hints.
-pub fn prepare(path: PathBuf, hints: &Hints) -> Result<Upload, Error> {
+/// Reports malformed archives, conflicting requests, and missing target fields.
+pub fn prepare(path: PathBuf, requested: &RequestedTarget) -> Result<Upload, Error> {
     let (_, description) = read_archive(&path)?;
     let record = metadata::parse(&description, &path.display().to_string())?;
-    let target = metadata::infer(&path, &record, hints)?;
+    let target = metadata::resolve(&path, &record, requested)?;
     let artifact = Artifact::from_filename(target, filename(&path)?)?;
     metadata::validate_artifact(&artifact, &record)?;
     Ok(Upload { path, artifact })
