@@ -131,8 +131,15 @@ fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, E
                     }
                     "platform" => requested.platform = Some(cliclack::input(label).interact()?),
                     "linux-distro" => {
-                        requested.linux_distro =
-                            Some(cliclack::input(label).placeholder("noble").interact()?);
+                        requested.linux_distro = Some(
+                            cliclack::input("Linux distro")
+                                .autocomplete(vec![
+                                    "jammy".to_owned(),
+                                    "noble".to_owned(),
+                                    "resolute".to_owned(),
+                                ])
+                                .interact()?,
+                        );
                     }
                     "r-series" => requested.r_series = Some(cliclack::input(label).interact()?),
                     _ => unreachable!("repository requested an unknown target field"),

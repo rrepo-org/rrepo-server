@@ -287,7 +287,9 @@ repository platform such as `noble-x86_64`. This must match the client's binary
 package type (for example `linux.binary.noble-x86_64`). Linux binaries must
 include their architecture in DESCRIPTION's Built triplet.
 
-Distro labels are not a fixed list of supported operating systems. They accept
+The interactive Linux distro input uses native Cliclack autocomplete to suggest
+`jammy`, `noble`, and `resolute`, and accepts custom labels in the same prompt.
+Nothing is prefilled. Distro labels are not a fixed list of supported operating systems. They accept
 ASCII letters, digits, hyphens, underscores, and periods, starting with a letter
 or digit; the complete platform label including architecture is limited to 128
 bytes. Labels are preserved exactly, so clients must use the same spelling.
