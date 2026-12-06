@@ -22,32 +22,35 @@ pub(crate) async fn run(
     let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        if (package.is_none() || version.is_none()) && !interactive() {
-            return Err(Error::InputRequired(
-                "delete requires a package name and version".into(),
-            ));
-        }
-        let storage_client = connect(repository_config).await?;
-
-        let packages = if let (Some(package), Some(version)) = (package, version) {
-            vec![(package, version)]
-        } else {
-            let choices = repository::delete::choices(&storage_client).await?;
-            if choices.is_empty() {
-                return Ok(0);
+        let (storage_client, packages) = match (package, version) {
+            (Some(package), Some(version)) => {
+                (connect(repository_config).await?, vec![(package, version)])
             }
-            tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
-                cliclack::log::info("Type to filter · Space to select")?;
-                let mut select = cliclack::multiselect("Delete versions (source + binaries)")
-                    .filter_mode()
-                    .max_rows(10);
-                for (package, version) in choices {
-                    let label = format!("{package} {version}");
-                    select = select.item((package, version), label, "");
+            (None, None) if interactive() => {
+                let storage_client = connect(repository_config).await?;
+                let choices = repository::delete::choices(&storage_client).await?;
+                if choices.is_empty() {
+                    return Ok(0);
                 }
-                select.interact()
-            })
-            .await??
+                let packages = tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
+                    cliclack::log::info("Type to filter · Space to select")?;
+                    let mut select = cliclack::multiselect("Delete versions (source + binaries)")
+                        .filter_mode()
+                        .max_rows(10);
+                    for (package, version) in choices {
+                        let label = format!("{package} {version}");
+                        select = select.item((package, version), label, "");
+                    }
+                    select.interact()
+                })
+                .await??;
+                (storage_client, packages)
+            }
+            _ => {
+                return Err(Error::InputRequired(
+                    "delete requires a package name and version".into(),
+                ));
+            }
         };
         if interactive() {
             progress = Some(cliclack::progress_bar(1));

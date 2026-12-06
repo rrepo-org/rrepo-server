@@ -59,7 +59,12 @@ pub async fn delete(
     let artifacts = match selected {
         Ok(artifacts) => artifacts,
         Err(error) => {
-            lock.release(storage_client).await?;
+            if let Err(release_error) = lock.release(storage_client).await {
+                tracing::warn!(
+                    %release_error,
+                    "could not release writer lock after failed archive selection; manual unlock may be required"
+                );
+            }
             return Err(error);
         }
     };
