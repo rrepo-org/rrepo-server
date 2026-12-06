@@ -4,10 +4,10 @@ use rrepo_server::repository;
 use crate::{
     Error,
     cli::{self, Args},
-    connect,
+    connections::connect,
 };
 
-pub(crate) async fn delete(
+pub(crate) async fn run(
     args: &Args,
     package: Option<String>,
     version: Option<Version>,

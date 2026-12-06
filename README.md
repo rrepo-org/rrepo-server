@@ -8,16 +8,18 @@ The Rust workspace lives in `server/`. It currently contains:
 - `rrepo-server`: an Axum server for source and binary repositories, with explicit index rebuilding and local batch upload/delete commands.
 
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
-owns startup and command dispatch. `http/archive.rs` declares source and binary
+owns CLI startup, argument parsing, logging, and interruption handling.
+`commands/` dispatches to one handler per operation; `ui.rs` owns shared terminal
+presentation and `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
 and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
 and `s3.rs`. Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
 handles writer coordination. `repository/upload.rs` and `repository/delete.rs`
-implement mutations; the top-level `upload.rs` and `delete.rs` collect CLI input.
+implement mutations; `commands/upload.rs` and `commands/delete.rs` collect CLI input.
 `metadata.rs` interprets binary target metadata. Object-key rules live in `layout.rs`, with metadata
-validation and index assembly in `index.rs`. `lib.rs` declares modules and exports
-the public API.
+validation and index assembly in `index.rs`. `lib.rs` exports the reusable HTTP,
+repository, and storage API; CLI modules belong only to the binary.
 
 Start the server with one command after setting the storage environment variables:
 

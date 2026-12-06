@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error,
-    cli::{self, Args, Connection, Provider},
+    cli::{self, Args, Command, Connection, Provider},
+    storage::Storage,
 };
 
 #[derive(Default, Serialize, Deserialize)]
@@ -46,7 +47,7 @@ pub(crate) fn resolve(mut args: Args) -> Result<Args, Error> {
         || args.connection.bucket.is_none()
         || (args.connection.storage == Some(Provider::Azure)
             && args.connection.azure_storage_account.is_none());
-    if !missing || !cli::interactive() || matches!(args.command, Some(crate::cli::Command::Serve)) {
+    if !missing || !cli::interactive() || matches!(args.command, Some(Command::Serve)) {
         args.connection.validate()?;
         return Ok(args);
     }
@@ -172,6 +173,19 @@ pub(crate) fn remember(connection: &Connection) -> Result<(), Error> {
     temporary.write_all(text.as_bytes())?;
     temporary.persist(&path).map_err(|error| error.error)?;
     Ok(())
+}
+
+pub(crate) async fn connect(args: &Args) -> Result<Storage, Error> {
+    args.connection.validate()?;
+    let container = args.connection.connect().await?;
+    container.check_access().await?;
+    if cli::interactive() && !matches!(args.command, Some(Command::Serve)) {
+        let connection = args.connection.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || remember(&connection)).await? {
+            tracing::warn!(%error, "could not save recent connection");
+        }
+    }
+    Ok(container)
 }
 
 #[cfg(test)]

@@ -8,10 +8,10 @@ use rrepo_server::repository::{
 use crate::{
     Error,
     cli::{self, Args, UploadArgs},
-    connect,
+    connections::connect,
 };
 
-pub(crate) async fn upload(
+pub(crate) async fn run(
     args: &Args,
     options: UploadArgs,
     progress: &mut Option<cliclack::ProgressBar>,
