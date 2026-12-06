@@ -18,10 +18,13 @@ async fn main() -> miette::Result<ExitCode> {
         command,
         repository,
         listen,
+        storage_concurrency,
     } = Args::parse();
     let repository_config = repository.map(RepositoryConfig::try_from).transpose()?;
     let default_filter = match &command {
-        Command::Upload(_) | Command::Delete { .. } if interactive() => "warn",
+        Command::Upload(_) | Command::Delete { .. } | Command::Rebuild { .. } if interactive() => {
+            "warn"
+        }
         _ => "rrepo_server=info",
     };
     tracing_subscriber::fmt()
@@ -31,13 +34,19 @@ async fn main() -> miette::Result<ExitCode> {
         )
         .init();
     let result = match command {
-        Command::Serve => commands::serve::run(repository_config, listen).await,
-        Command::Rebuild { full } => commands::rebuild::run(repository_config, full).await,
-        Command::Lock => commands::lock::run(repository_config).await,
-        Command::Unlock => commands::unlock::run(repository_config).await,
-        Command::Upload(options) => commands::upload::run(repository_config, options).await,
+        Command::Serve => {
+            commands::serve::run(repository_config, storage_concurrency, listen).await
+        }
+        Command::Rebuild { full } => {
+            commands::rebuild::run(repository_config, storage_concurrency, full).await
+        }
+        Command::Lock => commands::lock::run(repository_config, storage_concurrency).await,
+        Command::Unlock => commands::unlock::run(repository_config, storage_concurrency).await,
+        Command::Upload(options) => {
+            commands::upload::run(repository_config, storage_concurrency, options).await
+        }
         Command::Delete { package, version } => {
-            commands::delete::run(repository_config, package, version).await
+            commands::delete::run(repository_config, storage_concurrency, package, version).await
         }
     };
     match result {

@@ -15,7 +15,7 @@ form, and private TOML history handling. Saved settings deserialize independentl
 of Clap arguments. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
-and HTTP errors. `storage/` provides the concrete Azure/S3 `StorageClient` enum,
+and HTTP errors. `storage/` provides `StorageClient`, wrapping an Azure/S3 backend and a shared semaphore,
 with SDK-specific I/O in `azure.rs` and `s3.rs`. Settings are named
 `repository_config`; configured backend clients are named `storage_client`.
 Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
@@ -48,7 +48,15 @@ a recent connection or prompt for a new one. Credentials come from the provider'
 | `--azure-storage-account` | `RREPO_AZURE_STORAGE_ACCOUNT` | Azure storage account name (required for Azure) |
 | `--azure-ca-cert` | `RREPO_AZURE_CA_CERT` | Optional additional trusted PEM certificate for a custom Azure endpoint |
 | `--s3-force-path-style` | `RREPO_S3_FORCE_PATH_STYLE` | Path-style S3 addressing for an emulator or compatible service |
+| `--storage-concurrency` | `RREPO_STORAGE_CONCURRENCY` | Positive storage concurrency limit; defaults to `8` |
 | `--listen` | `RREPO_LISTEN` | HTTP address, defaults to `127.0.0.1:8080` |
+
+The concurrency budget is shared by all clones of the configured client, including
+HTTP downloads. A streamed response holds its permit until EOF or cancellation.
+Rebuild also bounds whole archive jobs by the same limit, including extraction
+and sidecar publication. This is a per-process limit, not a bucket-wide limit;
+writer locking remains separate. It is a runtime option, not saved in connection
+history, and can appear before or after a subcommand.
 
 Recent connections are stored in `connections.toml` in the user config directory,
 using `directories::ProjectDirs::from("org", "rrepo", "rrepo-server")`, matching
@@ -217,7 +225,7 @@ Run explicit rebuilding with the same storage environment variables:
 # Regenerate indexes from existing descriptions; no archive downloads.
 cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild
 
-# Sequentially re-extract all descriptions, repair sidecars, then rebuild indexes.
+# Re-extract descriptions with bounded concurrency, repair sidecars, then rebuild indexes.
 cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild --full
 ```
 
@@ -243,11 +251,16 @@ written. Versions use R's numeric equality, so `1.0` and `1.0.0` are equivalent;
 index entries retain the version spelling and filename from the archive path.
 Full rebuilding validates and writes each changed DESCRIPTION individually,
 preserving unchanged sidecars. It does not buffer all repaired descriptions.
-If a later archive fails validation, earlier sidecar repairs remain, but the
-previous indexes are retained. Index records are still assembled in memory.
-It downloads one archive
-at a time (up to 256 MiB compressed), reads up to 512 MiB of expanded tar data,
-and limits each DESCRIPTION to 1 MiB. Gzip checksums are verified. No package code
+Jobs for a target are drained before errors are returned, so sidecar writes cannot
+outlive lock release. Repairs can remain if another archive fails validation;
+that target's previous indexes are retained. Failed writes retain the writer lock.
+Index records are assembled in memory per target, in deterministic inventory order.
+Full rebuild lists and groups archive metadata once instead of listing each target
+again, including existing empty index targets.
+
+Up to the configured number of archives are processed at once (eight by default,
+up to 256 MiB compressed per archive), reading up to 512 MiB of expanded tar data
+per archive, with each DESCRIPTION limited to 1 MiB. Gzip checksums are verified. No package code
 is executed and no archive files are extracted to disk.
 
 Rebuild, upload, and delete acquire a cooperative writer lock at `.rrepo/write-lock`
@@ -334,10 +347,14 @@ are resolved before any publication. An explicit file with missing metadata also
 prompts when stdin and stderr are terminals. Noninteractive commands report
 missing information through miette instead of waiting for input.
 
-Interactive uploads and deletes show native Cliclack progress and close the form
-after completion. Progress advances after each archive and includes the final
-index rebuild and lock release. Noninteractive runs retain plain logs; set
-`RUST_LOG` explicitly when you need diagnostic logs in a terminal.
+Interactive uploads and rebuilds use native Cliclack multiprogress. Each archive
+upload and DESCRIPTION extraction has its own spinner; full rebuild downloads
+show measured byte progress. Each target has an index-publication bar, and rebuild
+also reports overall archive/index completion through lock release. Group timers
+start after input prompts. Delete retains its archive-count progress bar. Commands
+finish their progress groups and close the form on success, error, or cancellation.
+Noninteractive runs retain plain logs; set `RUST_LOG` explicitly when you need
+diagnostic logs in a terminal.
 
 For Docker, mount local archives and use container paths; interactive forms also
 require `docker run -it`.
@@ -493,7 +510,9 @@ Storage ETags before and after serving verify that startup does not write.
 Locking tests also verify reads continue while a writer holds the lock and
 cancelling a waiter leaves the owner's lock untouched. Full rebuild tests check
 that earlier DESCRIPTION repairs persist if a later archive fails validation,
-while existing indexes remain intact.
+while existing indexes remain intact. Full rebuilds also exercise a concurrency
+limit of one; storage tests verify that cloned clients share permits and streamed
+downloads release them on EOF or drop.
 
 The binary tests seed all 17 published archives from the pinned Sentry and
 Azure Identity releases, with explicit per-target indexes. They check exact bytes,

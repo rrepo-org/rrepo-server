@@ -1,5 +1,6 @@
 use std::{
     io::ErrorKind,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -17,6 +18,7 @@ use crate::{
 
 pub(crate) async fn run(
     repository_config: Option<RepositoryConfig>,
+    storage_concurrency: NonZeroUsize,
     options: UploadArgs,
 ) -> Result<(), Error> {
     if interactive() {
@@ -28,19 +30,28 @@ pub(crate) async fn run(
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
         if interactive() {
-            progress = Some(cliclack::progress_bar(1));
+            progress = Some(cliclack::multi_progress("Upload"));
         }
         let progress = progress.as_ref();
-        if let Some(progress) = progress {
-            progress.start("Connecting to repository");
+        let connecting = progress.map(|group| {
+            let bar = group.add(cliclack::spinner());
+            bar.start("Connecting to repository");
+            bar
+        });
+        let storage_client = connect(repository_config, storage_concurrency).await?;
+        if let Some(bar) = connecting {
+            bar.clear();
         }
-        let storage_client = connect(repository_config).await?;
 
         Ok(repository::upload::upload(&storage_client, &inputs, force, progress).await?)
     })
     .await;
     if let Some(progress) = &progress {
-        progress.clear();
+        match &result {
+            Ok(_) => progress.stop(),
+            Err(Error::Cancelled) => progress.cancel(),
+            Err(_) => progress.error("Upload stopped"),
+        }
     }
     match result {
         Ok(count) => {
@@ -141,12 +152,23 @@ fn discover_archives(directory: &Path, paths: &mut Vec<PathBuf>) -> std::io::Res
 }
 
 fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, Error> {
+    let directory = std::env::current_dir()?;
+    let relative_path = path.strip_prefix(&directory).unwrap_or(path);
     loop {
-        match repository::upload::prepare(path.to_path_buf(), &requested) {
+        let extraction = interactive().then(cliclack::spinner);
+        if let Some(bar) = &extraction {
+            bar.start(format!(
+                "Extracting DESCRIPTION · {}",
+                relative_path.display()
+            ));
+        }
+        let result = repository::upload::prepare(path.to_path_buf(), &requested);
+        if let Some(bar) = extraction {
+            bar.clear();
+        }
+        match result {
             Ok(input) => return Ok(input),
             Err(repository::Error::MissingTargetField { field, .. }) if interactive() => {
-                let directory = std::env::current_dir()?;
-                let relative_path = path.strip_prefix(&directory).unwrap_or(path);
                 let field_label = match field {
                     "kind" => "Package type",
                     "platform" => "Platform",

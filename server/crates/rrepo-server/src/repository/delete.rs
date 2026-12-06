@@ -111,6 +111,6 @@ async fn delete_locked(
     if let Some(progress) = progress {
         progress.set_message("Rebuilding affected indexes and releasing writer lock");
     }
-    rebuild::refresh(storage_client, &targets, false).await?;
+    rebuild::refresh(storage_client, &targets, None).await?;
     Ok(artifacts.len())
 }

@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{num::NonZeroUsize, path::Path, sync::Arc};
 
 use azure_core::http::{ClientOptions, Transport};
 use azure_storage_blob::{
@@ -11,7 +11,7 @@ use azure_storage_blob::{
 use futures_util::TryStreamExt;
 use url::Url;
 
-use super::{Download, Error, Properties, StorageClient};
+use super::{Backend, Download, Error, Properties, StorageClient};
 
 /// Connects using process-wide managed identity / Azure CLI authentication.
 /// The endpoint is the storage service URL, including Azurite's account path.
@@ -22,6 +22,7 @@ pub fn azure_client(
     mut endpoint: Url,
     bucket: &str,
     ca_cert: Option<&Path>,
+    concurrency: NonZeroUsize,
 ) -> Result<StorageClient, Error> {
     endpoint
         .path_segments_mut()
@@ -53,11 +54,14 @@ pub fn azure_client(
     } else {
         None
     };
-    Ok(StorageClient::Azure(Arc::new(BlobContainerClient::new(
-        endpoint,
-        Some(credential),
-        options,
-    )?)))
+    Ok(StorageClient::new(
+        Backend::Azure(Arc::new(BlobContainerClient::new(
+            endpoint,
+            Some(credential),
+            options,
+        )?)),
+        concurrency,
+    ))
 }
 
 impl From<azure_core::Error> for Error {

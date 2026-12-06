@@ -1,4 +1,4 @@
-use std::io::ErrorKind;
+use std::{io::ErrorKind, num::NonZeroUsize};
 
 use r_metadata::Version;
 use rrepo_server::repository;
@@ -12,6 +12,7 @@ use crate::{
 
 pub(crate) async fn run(
     repository_config: Option<RepositoryConfig>,
+    storage_concurrency: NonZeroUsize,
     package: Option<String>,
     version: Option<Version>,
 ) -> Result<(), Error> {
@@ -22,7 +23,7 @@ pub(crate) async fn run(
     let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        let storage_client = connect(repository_config).await?;
+        let storage_client = connect(repository_config, storage_concurrency).await?;
 
         let packages = match (package, version) {
             (Some(package), Some(version)) => vec![(package, version)],

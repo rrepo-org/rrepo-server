@@ -2,6 +2,7 @@
 
 use std::{
     io::Write,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -55,7 +56,10 @@ impl RepositoryConfig {
         }
     }
 
-    pub(crate) async fn connect(&self) -> Result<StorageClient, Error> {
+    pub(crate) async fn connect(
+        &self,
+        storage_concurrency: NonZeroUsize,
+    ) -> Result<StorageClient, Error> {
         match self {
             Self::Azure {
                 account,
@@ -68,7 +72,12 @@ impl RepositoryConfig {
                     None => Url::parse(&format!("https://{account}.blob.core.windows.net"))
                         .map_err(|_| ConfigError("invalid Azure storage account"))?,
                 };
-                Ok(storage::azure_client(endpoint, bucket, ca_cert.as_deref())?)
+                Ok(storage::azure_client(
+                    endpoint,
+                    bucket,
+                    ca_cert.as_deref(),
+                    storage_concurrency,
+                )?)
             }
             Self::S3 {
                 bucket,
@@ -78,6 +87,7 @@ impl RepositoryConfig {
                 bucket.to_owned(),
                 endpoint.as_ref().map(Url::as_str),
                 *force_path_style,
+                storage_concurrency,
             )
             .await),
         }
@@ -279,8 +289,11 @@ fn remember(mut repository_config: RepositoryConfig) -> Result<(), Error> {
 }
 
 /// Connect resolved settings and remember successful interactive connections.
-pub(crate) async fn connect(repository_config: RepositoryConfig) -> Result<StorageClient, Error> {
-    let storage_client = repository_config.connect().await?;
+pub(crate) async fn connect(
+    repository_config: RepositoryConfig,
+    storage_concurrency: NonZeroUsize,
+) -> Result<StorageClient, Error> {
+    let storage_client = repository_config.connect(storage_concurrency).await?;
     storage_client.check_access().await?;
     if interactive()
         && let Err(error) = tokio::task::spawn_blocking(move || remember(repository_config)).await?

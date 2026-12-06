@@ -153,7 +153,8 @@ impl Fixture {
         let mut command = self.command();
         command.arg("rebuild");
         if full {
-            command.arg("--full");
+            // Exercise the smallest budget: nested storage helpers must not deadlock.
+            command.args(["--full", "--storage-concurrency", "1"]);
         }
         let output = tokio::time::timeout(Duration::from_secs(60), command.output()).await??;
         assert_eq!(
@@ -191,19 +192,7 @@ impl Fixture {
     }
 
     pub async fn delete(&self, key: &str) -> TestResult {
-        match &self.storage_client {
-            StorageClient::Azure(client) => {
-                client.blob_client(key).delete(None).await?;
-            }
-            StorageClient::S3 { client, bucket } => {
-                client
-                    .delete_object()
-                    .bucket(bucket)
-                    .key(key)
-                    .send()
-                    .await?;
-            }
-        }
+        self.storage_client.delete(key).await?;
         Ok(())
     }
 }

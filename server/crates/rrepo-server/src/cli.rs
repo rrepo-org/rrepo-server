@@ -1,6 +1,7 @@
 use std::{
     io::{IsTerminal, stderr, stdin},
     net::SocketAddr,
+    num::NonZeroUsize,
     path::PathBuf,
 };
 
@@ -19,6 +20,14 @@ pub(crate) struct Args {
     /// Address on which to serve HTTP.
     #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
     pub(crate) listen: SocketAddr,
+    /// Maximum simultaneous storage operations and rebuild archive jobs.
+    #[arg(
+        long,
+        global = true,
+        env = "RREPO_STORAGE_CONCURRENCY",
+        default_value = "8"
+    )]
+    pub(crate) storage_concurrency: NonZeroUsize,
     #[command(flatten)]
     pub(crate) repository: Option<RepositoryArgs>,
 }

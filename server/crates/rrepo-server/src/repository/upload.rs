@@ -110,7 +110,7 @@ pub async fn upload(
     storage_client: &StorageClient,
     inputs: &[Upload],
     force: bool,
-    progress: Option<&cliclack::ProgressBar>,
+    progress: Option<&cliclack::MultiProgress>,
 ) -> Result<usize, Error> {
     let mut keys = BTreeSet::new();
     for input in inputs {
@@ -119,25 +119,26 @@ pub async fn upload(
             return Err(invalid(&key, "duplicate destination in upload batch"));
         }
     }
-    if let Some(progress) = progress {
-        progress.set_length(inputs.len() as u64 + 1);
-        progress.set_message("Waiting for repository writer lock");
-    }
+    let status = progress.map(|group| {
+        let bar = group.add(cliclack::spinner());
+        bar.start("Waiting for writer lock");
+        bar
+    });
     let lock = WriteLock::acquire(storage_client).await?;
-    if let Some(progress) = progress {
-        progress.set_message("Checking upload destinations");
+    if let Some(bar) = &status {
+        bar.set_message("Checking upload destinations");
     }
     if let Err(error) = check_destinations(storage_client, &keys, force).await {
         lock.release(storage_client).await?;
         return Err(error);
     }
+    if let Some(bar) = &status {
+        bar.clear();
+    }
     let result = upload_locked(storage_client, inputs, progress).await;
     match result {
         Ok(count) => {
             lock.release(storage_client).await?;
-            if let Some(progress) = progress {
-                progress.inc(1);
-            }
             Ok(count)
         }
         Err(error) => Err(Error::Incomplete(Box::new(error))),
@@ -169,16 +170,27 @@ async fn check_destinations(
 async fn upload_locked(
     storage_client: &StorageClient,
     inputs: &[Upload],
-    progress: Option<&cliclack::ProgressBar>,
+    progress: Option<&cliclack::MultiProgress>,
 ) -> Result<usize, Error> {
     let mut targets = BTreeSet::new();
     for input in inputs {
-        if let Some(progress) = progress {
-            progress.set_message(format!("Uploading {}", input.artifact.repository_path()));
-        }
+        let directory = std::env::current_dir()?;
+        let path_label = input
+            .path
+            .strip_prefix(&directory)
+            .unwrap_or(&input.path)
+            .display();
+        let extraction = progress.map(|group| {
+            let bar = group.add(cliclack::spinner());
+            bar.start(format!("Extracting DESCRIPTION · {path_label}"));
+            bar
+        });
         let path = input.path.clone();
         let (archive, description) =
             tokio::task::spawn_blocking(move || read_archive(&path)).await??;
+        if let Some(bar) = extraction {
+            bar.stop(format!("Extracted DESCRIPTION · {path_label}"));
+        }
         // Recheck identity in case a local file changed since interactive preparation.
         let key = input.artifact.archive_key();
         let record = metadata::parse(&description, &key)?;
@@ -188,6 +200,11 @@ async fn upload_locked(
         } else {
             "application/gzip"
         };
+        let publication = progress.map(|group| {
+            let bar = group.add(cliclack::spinner());
+            bar.start(format!("Uploading · {}", input.artifact.repository_path()));
+            bar
+        });
         storage_client
             .write(&key, archive, content_type)
             .await
@@ -201,15 +218,12 @@ async fn upload_locked(
             .await
             .map_err(Error::Publish)?;
         targets.insert(input.artifact.target.clone());
-        if let Some(progress) = progress {
-            progress.inc(1);
+        if let Some(bar) = publication {
+            bar.stop(format!("Uploaded · {}", input.artifact.repository_path()));
         } else {
             tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
         }
     }
-    if let Some(progress) = progress {
-        progress.set_message("Rebuilding affected indexes and releasing writer lock");
-    }
-    rebuild::refresh(storage_client, &targets, false).await?;
+    rebuild::refresh(storage_client, &targets, progress).await?;
     Ok(inputs.len())
 }

@@ -1,4 +1,4 @@
-use std::io::ErrorKind;
+use std::{io::ErrorKind, num::NonZeroUsize};
 
 use rrepo_server::repository::lock::unlock;
 
@@ -9,14 +9,17 @@ use crate::{
     connection::{RepositoryConfig, connect, resolve},
 };
 
-pub(crate) async fn run(repository_config: Option<RepositoryConfig>) -> Result<(), Error> {
+pub(crate) async fn run(
+    repository_config: Option<RepositoryConfig>,
+    storage_concurrency: NonZeroUsize,
+) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("rrepo-server · unlock")?;
     }
     let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        let storage_client = connect(repository_config).await?;
+        let storage_client = connect(repository_config, storage_concurrency).await?;
 
         unlock(&storage_client).await?;
         Ok(())
