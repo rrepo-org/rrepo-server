@@ -9,9 +9,9 @@ use crate::Error;
 use std::future::Future;
 
 // Cancel the work, then return to the command so it can finish its own form.
-fn interruptible(
-    operation: impl Future<Output = Result<(), Error>>,
-) -> impl Future<Output = Result<(), Error>> {
+fn interruptible<T>(
+    operation: impl Future<Output = Result<T, Error>>,
+) -> impl Future<Output = Result<T, Error>> {
     let operation = Box::pin(operation);
     async move {
         tokio::select! {
