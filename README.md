@@ -76,7 +76,14 @@ cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild
 cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild --full
 ```
 
-The compiled binary uses `rrepo-server rebuild` and `rrepo-server rebuild --full`.
+With the compiled binary on your PATH and storage environment variables set:
+
+```sh
+rrepo-server                 # Start the read-only server.
+rrepo-server rebuild         # Rebuild indexes from saved descriptions.
+rrepo-server rebuild --full  # Re-extract descriptions and rebuild indexes.
+```
+
 When using flags instead of environment variables, place storage flags before
 the subcommand. Rebuilding requires storage write access; the HTTP server only
 reads. Directly seeded archives need a full rebuild before appearing in indexes.
