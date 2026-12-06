@@ -74,41 +74,27 @@ impl fmt::Display for Platform {
 }
 
 impl Target {
+    pub(super) fn parse_directory(directory: &str) -> Option<Self> {
+        let parts: Vec<_> = directory.split('/').collect();
+        match parts.as_slice() {
+            ["src", "contrib"] => Some(Self::Source),
+            ["bin", "windows", "contrib", series] => Some(Self::Windows {
+                r_series: RSeries::parse(series)?,
+            }),
+            ["bin", "macosx", platform, "contrib", series] => Some(Self::Macos {
+                platform: Platform::parse(platform)?,
+                r_series: RSeries::parse(series)?,
+            }),
+            ["bin", "linux", platform, "contrib", series] => Some(Self::Linux {
+                platform: Platform::parse(platform)?,
+                r_series: RSeries::parse(series)?,
+            }),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn directory(&self) -> String {
-        match self {
-            Self::Source => "source".into(),
-            Self::Windows { r_series } => format!("binary/windows-x86_64/{r_series}"),
-            Self::Macos { platform, r_series } => format!("binary/macos-{platform}/{r_series}"),
-            Self::Linux { platform, r_series } => format!("binary/linux-{platform}/{r_series}"),
-        }
-    }
-
-    pub(super) fn parse_directory(directory: &str) -> Option<Self> {
-        if directory == "source" {
-            return Some(Self::Source);
-        }
-        let parts: Vec<_> = directory.split('/').collect();
-        let ["binary", platform, series] = parts.as_slice() else {
-            return None;
-        };
-        let r_series = RSeries::parse(series)?;
-        if *platform == "windows-x86_64" {
-            Some(Self::Windows { r_series })
-        } else if let Some(platform) = platform.strip_prefix("macos-") {
-            Some(Self::Macos {
-                platform: Platform::parse(platform)?,
-                r_series,
-            })
-        } else {
-            Some(Self::Linux {
-                platform: Platform::parse(platform.strip_prefix("linux-")?)?,
-                r_series,
-            })
-        }
-    }
-
-    pub(super) fn contrib(&self) -> String {
         match self {
             Self::Source => "src/contrib".into(),
             Self::Windows { r_series } => format!("bin/windows/contrib/{r_series}"),
@@ -136,7 +122,7 @@ impl Target {
             IndexFormat::Plain => "PACKAGES",
             IndexFormat::Gzip => "PACKAGES.gz",
         };
-        format!("indexes/{}/{filename}", self.directory())
+        format!("{}/{filename}", self.directory())
     }
 
     pub(crate) fn archive_key(&self, filename: &str) -> Option<String> {
@@ -157,10 +143,7 @@ impl Target {
         }
         let (package, version) = stem.split_once('_')?;
         PackageRecord::builder(package, version).ok()?;
-        Some(format!(
-            "packages/{}/{package}/{version}/{filename}",
-            self.directory()
-        ))
+        Some(format!("{}/{filename}", self.directory()))
     }
 }
 
@@ -183,21 +166,12 @@ pub struct Artifact {
 
 impl Artifact {
     pub(super) fn parse(key: &str) -> Result<Self, Error> {
-        let parts: Vec<_> = key.split('/').collect();
-        if parts.first() != Some(&"packages") || !matches!(parts.len(), 5 | 7) {
-            return Err(invalid(key, "invalid package object path"));
-        }
-        let n = parts.len();
-        let target = Target::parse_directory(&parts[1..n - 3].join("/"))
+        let (directory, filename) = key
+            .rsplit_once('/')
+            .ok_or_else(|| invalid(key, "invalid package object path"))?;
+        let target = Target::parse_directory(directory)
             .ok_or_else(|| invalid(key, "invalid repository target"))?;
-        let artifact = Self::from_filename(target, parts[n - 1])?;
-        if artifact.archive_key() != key {
-            return Err(invalid(
-                key,
-                "archive filename disagrees with its directory",
-            ));
-        }
-        Ok(artifact)
+        Self::from_filename(target, filename)
     }
 
     pub(super) fn from_filename(target: Target, filename: &str) -> Result<Self, Error> {
@@ -230,11 +204,6 @@ impl Artifact {
         })
     }
 
-    #[must_use]
-    pub fn repository_path(&self) -> String {
-        format!("{}/{}", self.target.contrib(), self.filename())
-    }
-
     pub(super) fn package(&self) -> &str {
         &self.package
     }
@@ -249,29 +218,24 @@ impl Artifact {
             Target::Windows { .. } => ".zip",
             Target::Macos { .. } => ".tgz",
         };
-        let triplet = self
-            .r_triplet
-            .as_ref()
-            .map_or_else(String::new, |value| format!("_R_{value}"));
-        format!("{}_{}{triplet}{extension}", self.package, self.version)
+        format!("{}{extension}", self.stem())
     }
 
     #[must_use]
     pub fn archive_key(&self) -> String {
-        format!("{}/{}", self.directory(), self.filename())
+        format!("{}/{}", self.target.directory(), self.filename())
     }
 
     #[must_use]
     pub fn description_key(&self) -> String {
-        format!("{}/DESCRIPTION", self.directory())
+        format!("{}/{}.DESCRIPTION", self.target.directory(), self.stem())
     }
 
-    fn directory(&self) -> String {
-        format!(
-            "packages/{}/{}/{}",
-            self.target.directory(),
-            self.package,
-            self.version
-        )
+    fn stem(&self) -> String {
+        let triplet = self
+            .r_triplet
+            .as_ref()
+            .map_or_else(String::new, |value| format!("_R_{value}"));
+        format!("{}_{}{triplet}", self.package, self.version)
     }
 }

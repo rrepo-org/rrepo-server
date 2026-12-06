@@ -293,7 +293,7 @@ async fn upload_one(
     input: &Upload,
     progress: Option<&MultiProgress>,
 ) -> Result<(), RepositoryError> {
-    let path = input.artifact.repository_path();
+    let path = input.artifact.archive_key();
     let bar = progress.map(|group| {
         let bar = group.add(cliclack::spinner());
         bar.start(format!("Extracting DESCRIPTION · {path}"));

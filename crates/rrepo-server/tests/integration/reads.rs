@@ -31,14 +31,12 @@ async fn check_reads(fixture: &Fixture) -> TestResult {
 
     // The failed HTTP writes must leave the fixture unchanged.
     assert_eq!(
-        fixture
-            .read("packages/source/example/1.0/example_1.0.tar.gz")
-            .await?,
+        fixture.read("src/contrib/example_1.0.tar.gz").await?,
         payload
     );
     assert_eq!(
         storage_client
-            .properties("packages/source/empty/1.0/empty_1.0.tar.gz")
+            .properties("src/contrib/empty_1.0.tar.gz")
             .await?
             .content_length,
         0
@@ -50,14 +48,15 @@ async fn check_reads(fixture: &Fixture) -> TestResult {
 async fn seed(storage_client: &rrepo_server::storage::StorageClient, payload: &[u8]) -> TestResult {
     for (name, body) in [
         (
-            "indexes/source/PACKAGES",
+            "src/contrib/PACKAGES",
             b"Package: example\nVersion: 1.0\n".to_vec(),
         ),
+        ("src/contrib/example_1.0.tar.gz", payload.to_vec()),
+        ("src/contrib/empty_1.0.tar.gz", Vec::new()),
         (
-            "packages/source/example/1.0/example_1.0.tar.gz",
-            payload.to_vec(),
+            "src/contrib/example_1.0.DESCRIPTION",
+            b"Package: example".to_vec(),
         ),
-        ("packages/source/empty/1.0/empty_1.0.tar.gz", Vec::new()),
         ("names/space and % sign.txt", b"special key".to_vec()),
     ] {
         storage_client
@@ -70,8 +69,9 @@ async fn seed(storage_client: &rrepo_server::storage::StorageClient, payload: &[
 async fn assert_listing_unavailable(http: &Client, base: &str) -> TestResult {
     for path in [
         "blobs",
+        "src/contrib/example_1.0.DESCRIPTION",
         "blobs?prefix=packages/&limit=2&marker=test",
-        "blobs/packages/source/example/1.0/example_1.0.tar.gz",
+        "blobs/src/contrib/example_1.0.tar.gz",
     ] {
         for method in [Method::GET, Method::HEAD] {
             assert_eq!(

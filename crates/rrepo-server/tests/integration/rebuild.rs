@@ -114,17 +114,17 @@ async fn check_rebuild(repo: &Repository) -> TestResult {
 async fn check_partial_full_rebuild(repo: &Repository) -> TestResult {
     let (_, _, _, description_key) = SOURCES[2];
     let description = repo.read(description_key).await?;
-    let index = repo.read("indexes/source/PACKAGES").await?;
+    let index = repo.read("src/contrib/PACKAGES").await?;
     repo.delete(description_key).await?;
     // This sorts after the valid packages: their sidecars must be published before it fails.
-    let invalid_key = "packages/source/zzbroken/1.0/zzbroken_1.0.tar.gz";
+    let invalid_key = "src/contrib/zzbroken_1.0.tar.gz";
     repo.storage_client
         .write(invalid_key, b"invalid archive".to_vec(), "application/gzip")
         .await?;
     let output = repo.command().args(["rebuild", "--full"]).output().await?;
     assert!(!output.status.success());
     assert_eq!(repo.read(description_key).await?, description);
-    assert_eq!(repo.read("indexes/source/PACKAGES").await?, index);
+    assert_eq!(repo.read("src/contrib/PACKAGES").await?, index);
     assert!(
         rrepo_server::repository::lock::owner(&repo.storage_client)
             .await?
@@ -136,8 +136,8 @@ async fn check_partial_full_rebuild(repo: &Repository) -> TestResult {
 
 async fn check_repair(repo: &Repository) -> TestResult {
     let before = repo.snapshot().await?;
-    repo.delete("indexes/source/PACKAGES").await?;
-    repo.delete("indexes/source/PACKAGES.gz").await?;
+    repo.delete("src/contrib/PACKAGES").await?;
+    repo.delete("src/contrib/PACKAGES.gz").await?;
     repo.rebuild(false, true).await?;
     let after = repo.snapshot().await?;
     for &(_, _, _, key) in SOURCES {
@@ -146,9 +146,9 @@ async fn check_repair(repo: &Repository) -> TestResult {
     let (_, _, _, key) = SOURCES[0];
     let original = repo.read(key).await?;
     repo.delete(key).await?;
-    let index = repo.read("indexes/source/PACKAGES").await?;
+    let index = repo.read("src/contrib/PACKAGES").await?;
     repo.rebuild(false, false).await?;
-    assert_eq!(index, repo.read("indexes/source/PACKAGES").await?);
+    assert_eq!(index, repo.read("src/contrib/PACKAGES").await?);
     repo.rebuild(true, true).await?;
     assert_eq!(original, repo.read(key).await?);
     repo.storage_client

@@ -205,22 +205,30 @@ rather than a label containing periods such as `ubuntu-24.04-x86_64`.
 Downloads preserve content type, length, and ETag. Write methods return 405.
 Missing indexes return 404; serving never constructs them on demand.
 
-Storage layout:
+Storage keys match the public CRAN contribution paths:
 
 ```text
-packages/source/<package>/<version>/<package>_<version>.tar.gz
-packages/source/<package>/<version>/DESCRIPTION
-indexes/source/PACKAGES
-indexes/source/PACKAGES.gz
-packages/binary/<target>/<r-series>/<package>/<version>/<archive>
-indexes/binary/<target>/<r-series>/PACKAGES
-indexes/binary/<target>/<r-series>/PACKAGES.gz
+src/contrib/<package>_<version>.tar.gz
+src/contrib/<package>_<version>.DESCRIPTION
+src/contrib/PACKAGES
+src/contrib/PACKAGES.gz
+bin/windows/contrib/<r-series>/<package>_<version>.zip
+bin/macosx/<platform>/contrib/<r-series>/<package>_<version>.tgz
+bin/linux/<platform>/contrib/<r-series>/<package>_<version>_R_<triplet>.tar.gz
+.rrepo/write-lock
 ```
 
-Binary storage targets are `windows-x86_64`, `macos-<platform>`, and
-`linux-<platform>`. For example, an Apple Silicon Big Sur binary for R 4.5 lives
-under `packages/binary/macos-big-sur-arm64/4.5/`. Archive bytes and original
-filenames are preserved, including Linux's optional `_R_<triplet>` suffix.
+Each binary contribution directory also contains `PACKAGES`, `PACKAGES.gz`, and
+one `<archive-stem>.DESCRIPTION` sidecar per archive. Sidecar names omit the whole
+`.tar.gz`, `.tgz`, or `.zip` extension and retain Linux's optional `_R_<triplet>`
+suffix. The HTTP server serves archives and indexes only, not sidecars.
+Archive bytes and filenames are preserved. There is no separate hash metadata file.
+
+This replaces the previous `packages/` and `indexes/` storage prefixes. Existing
+repositories using those prefixes must relocate or re-upload their archives and
+run `rebuild --full`; the old layout is not read automatically. Versions remain
+in their contribution directory; there is no latest-only filtering or automatic
+move into `Archive/`.
 
 Archives and their paths are authoritative. DESCRIPTION sidecars are exact bytes
 extracted from the archive. Index records are assembled in memory using
