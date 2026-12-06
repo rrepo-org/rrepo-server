@@ -1,6 +1,10 @@
 [package]
 name = "rrepo-server"
 version = "0.1.0"
+description = "Manage CRAN repositories in object storage, with optional HTTP serving"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -48,3 +52,7 @@ serde_json = "1"
 sha2 = "0.10"
 testcontainers = "0.27"
 tokio = { version = "1", features = ["test-util"] }
+
+[package.metadata.dist]
+dist = true
+include = ["../../LICENSES"]

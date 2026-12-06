@@ -3,6 +3,7 @@
 !Dockerfile
 !Cargo.toml
 !Cargo.lock
+!LICENSE
 !crates/
 !crates/*/
 !crates/*/Cargo.toml
