@@ -22,17 +22,16 @@ pub(crate) async fn run(
     let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        let (storage_client, packages) = match (package, version) {
-            (Some(package), Some(version)) => {
-                (connect(repository_config).await?, vec![(package, version)])
-            }
+        let storage_client = connect(repository_config).await?;
+
+        let packages = match (package, version) {
+            (Some(package), Some(version)) => vec![(package, version)],
             (None, None) if interactive() => {
-                let storage_client = connect(repository_config).await?;
                 let choices = repository::delete::choices(&storage_client).await?;
                 if choices.is_empty() {
                     return Ok(0);
                 }
-                let packages = tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
+                tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
                     cliclack::log::info("Type to filter · Space to select")?;
                     let mut select = cliclack::multiselect("Delete versions (source + binaries)")
                         .filter_mode()
@@ -43,8 +42,7 @@ pub(crate) async fn run(
                     }
                     select.interact()
                 })
-                .await??;
-                (storage_client, packages)
+                .await??
             }
             _ => {
                 return Err(Error::InputRequired(
