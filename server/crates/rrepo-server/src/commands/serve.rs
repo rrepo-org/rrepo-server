@@ -1,8 +1,8 @@
-use crate::{Error, connection::Connection};
+use crate::{Error, connection::RepositoryConfig};
 use tokio::net::TcpListener;
 
 pub(crate) async fn run(
-    connection: Option<Connection>,
+    connection: Option<RepositoryConfig>,
     listen: std::net::SocketAddr,
 ) -> Result<(), Error> {
     let connection = connection.ok_or_else(|| {

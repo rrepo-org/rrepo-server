@@ -10,8 +10,9 @@ The Rust workspace lives in `server/`. It currently contains:
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
 owns argument parsing, logging setup, dispatch, and error reporting. Each handler
 in `commands/` owns its connection prompts, form lifecycle, and progress cleanup;
-`connection.rs` holds complete Azure/S3 connection settings, and `connections.rs`
-handles forms and history. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
+`connection.rs` holds complete Azure/S3 repository settings, the shared connection
+form, and private TOML history handling. Saved settings deserialize independently
+of Clap arguments. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
 and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`

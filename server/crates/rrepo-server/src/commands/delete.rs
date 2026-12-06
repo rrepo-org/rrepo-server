@@ -4,12 +4,11 @@ use rrepo_server::repository;
 use crate::{
     Error,
     cli::interactive,
-    connection::Connection,
-    connections::{connect, resolve},
+    connection::{RepositoryConfig, connect, resolve},
 };
 
 pub(crate) async fn run(
-    connection: Option<Connection>,
+    connection: Option<RepositoryConfig>,
     package: Option<String>,
     version: Option<Version>,
 ) -> Result<(), Error> {

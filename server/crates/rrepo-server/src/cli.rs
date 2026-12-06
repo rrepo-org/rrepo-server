@@ -4,20 +4,14 @@ use std::{
     path::PathBuf,
 };
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use r_metadata::Version;
 use rrepo_server::repository::{RSeries, upload::ArtifactKind};
-use serde::Deserialize;
 use url::Url;
 
-use crate::connection::{ConfigError, Connection, parse_account, parse_bucket, parse_endpoint};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Provider {
-    Azure,
-    S3,
-}
+use crate::connection::{
+    ConfigError, Provider, RepositoryConfig, parse_account, parse_bucket, parse_endpoint,
+};
 
 #[derive(Parser)]
 #[command(version, about = "Bucket-backed R repository")]
@@ -28,13 +22,12 @@ pub(crate) struct Args {
     #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
     pub(crate) listen: SocketAddr,
     #[command(flatten)]
-    pub(crate) connection: Option<ConnectionArgs>,
+    pub(crate) connection: Option<RepositoryArgs>,
 }
 
-#[derive(Debug, clap::Args, Deserialize)]
+#[derive(Debug, clap::Args)]
 #[group(requires_all = ["storage", "bucket"])]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub(crate) struct ConnectionArgs {
+pub(crate) struct RepositoryArgs {
     /// Object storage provider.
     #[arg(long, env = "RREPO_STORAGE", value_enum, required = false)]
     storage: Provider,
@@ -57,20 +50,13 @@ pub(crate) struct ConnectionArgs {
     azure_ca_cert: Option<PathBuf>,
     /// Use path-style S3 addressing, for example with a local emulator.
     #[arg(long, env = "RREPO_S3_FORCE_PATH_STYLE")]
-    #[serde(default)]
     s3_force_path_style: bool,
 }
 
-impl TryFrom<ConnectionArgs> for Connection {
+impl TryFrom<RepositoryArgs> for RepositoryConfig {
     type Error = ConfigError;
 
-    fn try_from(args: ConnectionArgs) -> Result<Self, Self::Error> {
-        let bucket = parse_bucket(&args.bucket)?;
-        let endpoint = args
-            .endpoint
-            .as_ref()
-            .map(|url| parse_endpoint(url.as_str()))
-            .transpose()?;
+    fn try_from(args: RepositoryArgs) -> Result<Self, Self::Error> {
         match args.storage {
             Provider::Azure => {
                 if args.s3_force_path_style {
@@ -80,9 +66,9 @@ impl TryFrom<ConnectionArgs> for Connection {
                     .azure_storage_account
                     .ok_or(ConfigError("Azure requires --azure-storage-account"))?;
                 Ok(Self::Azure {
-                    account: parse_account(&account)?,
-                    bucket,
-                    endpoint,
+                    account,
+                    bucket: args.bucket,
+                    endpoint: args.endpoint,
                     ca_cert: args.azure_ca_cert,
                 })
             }
@@ -91,8 +77,8 @@ impl TryFrom<ConnectionArgs> for Connection {
                     return Err(ConfigError("Azure options require --storage azure"));
                 }
                 Ok(Self::S3 {
-                    bucket,
-                    endpoint,
+                    bucket: args.bucket,
+                    endpoint: args.endpoint,
                     force_path_style: args.s3_force_path_style,
                 })
             }

@@ -1,7 +1,6 @@
 mod cli;
 mod commands;
 mod connection;
-mod connections;
 mod error;
 
 use std::process::ExitCode;
@@ -10,7 +9,7 @@ use clap::Parser;
 use rrepo_server::storage;
 
 use cli::{Args, Command, interactive};
-use connection::Connection;
+use connection::RepositoryConfig;
 use error::Error;
 
 #[tokio::main]
@@ -20,7 +19,7 @@ async fn main() -> miette::Result<ExitCode> {
         connection,
         listen,
     } = Args::parse();
-    let connection = connection.map(Connection::try_from).transpose()?;
+    let connection = connection.map(RepositoryConfig::try_from).transpose()?;
     let default_filter = match &command {
         Command::Upload(_) | Command::Delete { .. } if interactive() => "warn",
         _ => "rrepo_server=info",

@@ -1,11 +1,10 @@
 use crate::{
     Error,
     cli::interactive,
-    connection::Connection,
-    connections::{connect, resolve},
+    connection::{RepositoryConfig, connect, resolve},
 };
 
-pub(crate) async fn run(connection: Option<Connection>, full: bool) -> Result<(), Error> {
+pub(crate) async fn run(connection: Option<RepositoryConfig>, full: bool) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("Rebuild indexes")?;
     }
