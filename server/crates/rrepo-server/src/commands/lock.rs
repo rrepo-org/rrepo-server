@@ -13,16 +13,21 @@ pub(crate) async fn run(repository_config: Option<RepositoryConfig>) -> Result<(
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         let storage_client = connect(repository_config).await?;
 
-        match rrepo_server::repository::lock::owner(&storage_client).await? {
-            Some(owner) => println!("Writer lock owner: {owner}"),
-            None => println!("No writer lock"),
+        let message = match rrepo_server::repository::lock::owner(&storage_client).await? {
+            Some(owner) => format!("Writer lock owner: {owner}"),
+            None => "No writer lock".into(),
+        };
+        if interactive() {
+            cliclack::outro(message)?;
+        } else {
+            println!("{message}");
         }
         Ok(())
     })
     .await;
     if interactive() {
         match &result {
-            Ok(()) => cliclack::outro("Lock inspection complete.")?,
+            Ok(()) => {}
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
                 // Keep the operational error if terminal output also fails.
