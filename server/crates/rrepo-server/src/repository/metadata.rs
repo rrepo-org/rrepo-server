@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use r_description::{Description, Severity};
+use target_lexicon::{Aarch64Architecture, Architecture, OperatingSystem, Triple};
 
 use super::{
     Error, invalid,
@@ -21,7 +22,7 @@ pub(super) fn parse(bytes: &[u8], key: &str) -> Result<Description, Error> {
     Ok(description)
 }
 
-pub(super) fn built(record: &Description) -> Result<Option<(RSeries, String)>, Error> {
+fn built(record: &Description) -> Result<Option<(RSeries, Option<Triple>)>, Error> {
     let Some(value) = record.built() else {
         return Ok(None);
     };
@@ -33,27 +34,45 @@ pub(super) fn built(record: &Description) -> Result<Option<(RSeries, String)>, E
         .ok_or_else(|| invalid("Built", "expected R version"))?;
     let series = version.split('.').take(2).collect::<Vec<_>>().join(".");
     let series = RSeries::parse(&series).ok_or_else(|| invalid("Built", "invalid R version"))?;
-    Ok(Some((series, fields.next().unwrap_or_default().into())))
+    let triplet = match fields.next().unwrap_or_default() {
+        "" => None,
+        value => {
+            // R uses GNU's MinGW spelling; target-lexicon expects Windows GNU.
+            let normalized = value
+                .strip_suffix("-w64-mingw32")
+                .map(|arch| format!("{arch}-pc-windows-gnu"));
+            Some(
+                normalized
+                    .as_deref()
+                    .unwrap_or(value)
+                    .parse()
+                    .map_err(|error| invalid("Built", error))?,
+            )
+        }
+    };
+    Ok(Some((series, triplet)))
 }
 
 pub(super) fn infer(path: &Path, record: &Description, hints: &Hints) -> Result<Target, Error> {
     let label = path.display().to_string();
     let built = built(record)?;
-    let triplet = built.as_ref().map_or("", |(_, value)| value.as_str());
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    let detected = if triplet.contains("mingw") || extension == "zip" {
-        Some("windows")
-    } else if triplet.contains("apple") || extension == "tgz" {
-        Some("macos")
-    } else if triplet.contains("linux") || label.contains("_R_") {
-        Some("linux")
-    } else if built.is_none() {
-        Some("source")
-    } else {
-        None
+    let triplet = built.as_ref().and_then(|(_, value)| value.as_ref());
+    let detected = match triplet.map(|triplet| triplet.operating_system) {
+        Some(OperatingSystem::Windows) => Some("windows"),
+        Some(OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => Some("macos"),
+        Some(OperatingSystem::Linux) => Some("linux"),
+        _ => match path.extension().and_then(|value| value.to_str()) {
+            Some("zip") => Some("windows"),
+            Some("tgz") => Some("macos"),
+            _ if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().contains("_R_")) =>
+            {
+                Some("linux")
+            }
+            _ if built.is_none() => Some("source"),
+            _ => None,
+        },
     };
     let kind = hints
         .kind
@@ -66,61 +85,65 @@ pub(super) fn infer(path: &Path, record: &Description, hints: &Hints) -> Result<
     if built.is_some() && detected.is_some_and(|detected| detected != kind) {
         return Err(invalid(&label, "--kind disagrees with archive metadata"));
     }
-    if kind == "source" {
-        return Ok(Target::Source);
-    }
-    let r_series = built
-        .as_ref()
-        .map(|(series, _)| series.clone())
-        .or_else(|| hints.r_series.as_deref().and_then(RSeries::parse))
-        .ok_or_else(|| Error::MissingHint {
-            path: label.clone(),
-            field: "r-series",
-        })?;
-    if kind == "windows" {
-        if !triplet.is_empty() && !triplet.starts_with("x86_64-") {
-            return Err(invalid(
+    let r_series = || {
+        built
+            .as_ref()
+            .map(|(series, _)| series.clone())
+            .or_else(|| hints.r_series.as_deref().and_then(RSeries::parse))
+            .ok_or_else(|| Error::MissingHint {
+                path: label.clone(),
+                field: "r-series",
+            })
+    };
+    match kind {
+        "source" => Ok(Target::Source),
+        "windows" => match triplet.map(|triplet| triplet.architecture) {
+            None | Some(Architecture::X86_64) => Ok(Target::Windows {
+                r_series: r_series()?,
+            }),
+            _ => Err(invalid(
                 &label,
                 "only Windows x86_64 binaries are supported",
-            ));
-        }
-        return Ok(Target::Windows { r_series });
+            )),
+        },
+        "macos" => Ok(Target::Macos {
+            platform: platform_hint(triplet.and_then(macos_platform), hints, &label)?,
+            r_series: r_series()?,
+        }),
+        "linux" => Ok(Target::Linux {
+            platform: platform_hint(linux_directory_hint(path), hints, &label)?,
+            r_series: r_series()?,
+        }),
+        _ => Err(invalid(
+            &label,
+            "kind must be source, windows, macos, or linux",
+        )),
     }
-    let inferred = match kind {
-        "macos" => macos_platform(triplet),
-        "linux" => linux_directory_hint(path),
-        _ => {
-            return Err(invalid(
-                &label,
-                "kind must be source, windows, macos, or linux",
-            ));
-        }
-    };
+}
+
+fn platform_hint(inferred: Option<String>, hints: &Hints, label: &str) -> Result<Platform, Error> {
     let platform =
         inferred
             .or_else(|| hints.platform.clone())
             .ok_or_else(|| Error::MissingHint {
-                path: label.clone(),
+                path: label.into(),
                 field: "platform",
             })?;
-    let platform = Platform::parse(&platform).ok_or_else(|| invalid(&label, "invalid platform"))?;
-    Ok(if kind == "macos" {
-        Target::Macos { platform, r_series }
-    } else {
-        Target::Linux { platform, r_series }
-    })
+    Platform::parse(&platform).ok_or_else(|| invalid(label, "invalid platform"))
 }
 
-fn macos_platform(triplet: &str) -> Option<String> {
-    let (arch, darwin) = triplet.split_once("-apple-darwin")?;
-    let arch = match arch {
-        "aarch64" => "arm64",
-        "x86_64" => "x86_64",
+fn macos_platform(triplet: &Triple) -> Option<String> {
+    let arch = match triplet.architecture {
+        Architecture::Aarch64(Aarch64Architecture::Aarch64) => "arm64",
+        Architecture::X86_64 => "x86_64",
         _ => return None,
     };
-    let release = match darwin.split('.').next()? {
-        "20" => "big-sur",
-        "23" => "sonoma",
+    let release = match triplet.operating_system {
+        OperatingSystem::Darwin(Some(version)) => match version.major {
+            20 => "big-sur",
+            23 => "sonoma",
+            _ => return None,
+        },
         _ => return None,
     };
     Some(format!("{release}-{arch}"))
@@ -153,11 +176,16 @@ pub(super) fn validate_target(
             "Built R series disagrees with repository path",
         ));
     }
-    let compatible = match target {
-        Target::Source => false,
-        Target::Windows { .. } => triplet.is_empty() || triplet.starts_with("x86_64-w64-mingw"),
-        Target::Macos { .. } => triplet.is_empty() || triplet.contains("apple"),
-        Target::Linux { .. } => triplet.is_empty() || triplet.contains("linux"),
+    let Some(triplet) = triplet else {
+        return Ok(());
+    };
+    let compatible = match (target, triplet.operating_system) {
+        (Target::Windows { .. }, OperatingSystem::Windows) => {
+            triplet.architecture == Architecture::X86_64
+        }
+        (Target::Macos { .. }, OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_))
+        | (Target::Linux { .. }, OperatingSystem::Linux) => true,
+        _ => false,
     };
     if !compatible {
         return Err(invalid(
