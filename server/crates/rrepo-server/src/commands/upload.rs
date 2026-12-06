@@ -1,127 +1,53 @@
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    io::ErrorKind,
-    path::{Path, PathBuf},
-};
-
-use rrepo_server::repository::{
-    self,
-    upload::{ArtifactKind, RequestedTarget, Upload},
-};
-
 use super::interruptible;
+use super::rebuild;
+use crate::cli::UploadOptions;
 use crate::{
     Error,
-    cli::{UploadArgs, UploadOptions, interactive},
+    cli::{UploadArgs, interactive},
     connection::{connect, resolve},
 };
-use cliclack::ProgressBar;
-use rrepo_server::repository::progress::{ArtifactStage, Event, IndexStage, Phase};
+use cliclack::{MultiProgress, ProgressBar};
+use futures_util::{StreamExt, stream::FuturesUnordered};
+use rrepo_server::repository::upload::{ArtifactKind, RequestedTarget, Upload};
+use rrepo_server::{
+    repository::{self, Error as RepositoryError, lock::WriteLock},
+    storage::StorageClient,
+};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "Keep native progress updates with the command that owns them"
-)]
 pub(crate) async fn run(args: UploadArgs) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("rrepo-server · upload")?;
     }
     let mut progress = None;
+    let mut setup = None;
     let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(args.client.repository)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(args.options)).await??;
         if interactive() {
             let group = cliclack::multi_progress("Upload");
-            let overall = group.add(cliclack::progress_bar(1));
-            overall.start("Connecting to repository");
-            progress = Some((group, overall));
+            let spinner = group.add(cliclack::spinner());
+            spinner.start("Connecting to repository");
+            setup = Some(spinner);
+            progress = Some(group);
         }
         let storage_client = connect(repository_config, args.client.storage_concurrency).await?;
-        let artifacts = RefCell::new(BTreeMap::<String, ProgressBar>::new());
-        let indexes = RefCell::new(BTreeMap::<String, ProgressBar>::new());
-        let on_progress = |event: Event<'_>| {
-            let Some((group, overall)) = &progress else {
-                if let Event::Artifact {
-                    path,
-                    stage: ArtifactStage::Uploaded,
-                } = event
-                {
-                    tracing::info!(artifact = path, "uploaded package");
-                }
-                return;
-            };
-            match event {
-                Event::Phase(phase) => overall.set_message(match phase {
-                    Phase::WaitingForLock => "Waiting for writer lock",
-                    Phase::Scanning => "Scanning repository",
-                    Phase::CheckingDestinations => "Checking upload destinations",
-                    Phase::ReleasingLock => "Releasing writer lock",
-                }),
-                Event::Inventory { archives, indexes } => {
-                    overall.set_length((archives + indexes + 1) as u64);
-                    overall.set_message("Processing repository");
-                }
-                Event::Artifact { path, stage } => {
-                    let label = match stage {
-                        ArtifactStage::Extracting => "Extracting DESCRIPTION",
-                        ArtifactStage::Validating => "Validating",
-                        ArtifactStage::Uploading => "Uploading archive",
-                        ArtifactStage::SavingDescription => "Saving DESCRIPTION",
-                        ArtifactStage::Uploaded => "Uploaded",
-                        ArtifactStage::Failed => "Failed",
-                        _ => return,
-                    };
-                    let mut artifacts = artifacts.borrow_mut();
-                    let bar = artifacts
-                        .entry(path.to_owned())
-                        .or_insert_with(|| group.add(cliclack::spinner()));
-                    let message = format!("{label} · {path}");
-                    match stage {
-                        ArtifactStage::Failed => bar.error(message),
-                        ArtifactStage::Uploaded => {
-                            bar.stop(message);
-                            overall.inc(1);
-                        }
-                        _ => bar.start(message),
-                    }
-                }
-                Event::Index { target, stage } => {
-                    let mut indexes = indexes.borrow_mut();
-                    let bar = indexes.entry(target.to_owned()).or_insert_with(|| {
-                        let bar = group.add(cliclack::progress_bar(2));
-                        bar.start(format!("Indexes · {target}"));
-                        bar
-                    });
-                    match stage {
-                        IndexStage::Gzip => {
-                            bar.set_message(format!("Saving PACKAGES.gz · {target}"));
-                        }
-                        IndexStage::Plain => {
-                            bar.set_position(1);
-                            bar.set_message(format!("Saving PACKAGES · {target}"));
-                        }
-                        IndexStage::Published => {
-                            bar.set_position(2);
-                            bar.stop(format!("Indexes updated · {target}"));
-                            overall.inc(1);
-                        }
-                        IndexStage::Failed => bar.error(format!("Index update failed · {target}")),
-                    }
-                }
-                Event::Download { .. } | Event::RecordProcessed => {}
-                Event::Completed => {
-                    overall.inc(1);
-                    overall.stop("Finished");
-                }
-            }
-        };
-
-        Ok(repository::upload::upload(&storage_client, &inputs, force, &on_progress).await?)
+        Ok(upload(
+            &storage_client,
+            &inputs,
+            force,
+            progress.as_ref(),
+            setup.as_ref(),
+        )
+        .await?)
     })
     .await;
-    if let Some((group, _)) = &progress {
+    if let Some(spinner) = &setup {
+        spinner.clear();
+    }
+    if let Some(group) = &progress {
         match &result {
             Ok(_) => group.stop(),
             Err(Error::Cancelled) => group.cancel(),
@@ -286,4 +212,134 @@ fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, E
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+async fn upload(
+    storage_client: &StorageClient,
+    inputs: &[Upload],
+    force: bool,
+    progress: Option<&MultiProgress>,
+    setup: Option<&ProgressBar>,
+) -> Result<usize, RepositoryError> {
+    // Duplicate destinations fail before taking the batch lock.
+    let keys = repository::upload::destinations(inputs)?;
+    if let Some(spinner) = setup {
+        spinner.set_message("Waiting for writer lock");
+    }
+    let lock = WriteLock::acquire(storage_client).await?;
+    if let Some(spinner) = setup {
+        spinner.set_message("Checking upload destinations");
+    }
+    if let Err(error) = repository::upload::check_destinations(storage_client, &keys, force).await {
+        lock.release(storage_client).await?;
+        return Err(error);
+    }
+    if let Some(spinner) = setup {
+        spinner.clear();
+    }
+    let result = upload_locked(storage_client, inputs, progress).await;
+    match result {
+        Ok(count) => {
+            lock.release(storage_client).await?;
+            Ok(count)
+        }
+        Err(error) => Err(RepositoryError::Incomplete(Box::new(error))),
+    }
+}
+
+async fn upload_locked(
+    storage_client: &StorageClient,
+    inputs: &[Upload],
+    progress: Option<&MultiProgress>,
+) -> Result<usize, RepositoryError> {
+    let mut pending = inputs.iter();
+    let mut jobs = FuturesUnordered::new();
+    jobs.extend(
+        pending
+            .by_ref()
+            .take(storage_client.concurrency())
+            .map(|input| upload_one(storage_client, input, progress)),
+    );
+    let mut failure = None;
+    while let Some(result) = jobs.next().await {
+        if let Err(error) = result {
+            failure.get_or_insert(error);
+        }
+        // Stop scheduling on failure, but finish active jobs before returning.
+        // Their storage writes and blocking extraction must stay inside the batch lock.
+        if failure.is_none()
+            && let Some(input) = pending.next()
+        {
+            jobs.push(upload_one(storage_client, input, progress));
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let targets = inputs
+        .iter()
+        .map(|input| input.artifact.target.clone())
+        .collect();
+    rebuild::refresh(storage_client, &targets, progress).await?;
+    Ok(inputs.len())
+}
+
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "Repository object keys and archive extensions are case-sensitive"
+)]
+async fn upload_one(
+    storage_client: &StorageClient,
+    input: &Upload,
+    progress: Option<&MultiProgress>,
+) -> Result<(), RepositoryError> {
+    let path = input.artifact.repository_path();
+    let bar = progress.map(|group| {
+        let bar = group.add(cliclack::spinner());
+        bar.start(format!("Extracting DESCRIPTION · {path}"));
+        bar
+    });
+    let result = async {
+        let file = input.path.clone();
+        let (archive, description) =
+            tokio::task::spawn_blocking(move || repository::upload::read_archive(&file)).await??;
+        if let Some(bar) = &bar {
+            bar.set_message(format!("Validating · {path}"));
+        }
+        // Recheck identity in case a local file changed since interactive preparation.
+        repository::upload::validate(input, &description)?;
+        let key = input.artifact.archive_key();
+        let content_type = if key.ends_with(".zip") {
+            "application/zip"
+        } else {
+            "application/gzip"
+        };
+        if let Some(bar) = &bar {
+            bar.set_message(format!("Uploading archive · {path}"));
+        }
+        storage_client
+            .write(&key, archive, content_type)
+            .await
+            .map_err(RepositoryError::Publish)?;
+        if let Some(bar) = &bar {
+            bar.set_message(format!("Saving DESCRIPTION · {path}"));
+        }
+        storage_client
+            .write(
+                &input.artifact.description_key(),
+                description,
+                "text/plain; charset=utf-8",
+            )
+            .await
+            .map_err(RepositoryError::Publish)?;
+        Ok::<_, RepositoryError>(())
+    }
+    .await;
+    match (&bar, &result) {
+        (Some(bar), Ok(())) => bar.stop(format!("Uploaded · {path}")),
+        (Some(bar), Err(_)) => bar.error(format!("Failed · {path}")),
+        (None, Ok(())) => tracing::info!(artifact = %path, "uploaded package"),
+        (None, Err(_)) => {}
+    }
+    result
 }

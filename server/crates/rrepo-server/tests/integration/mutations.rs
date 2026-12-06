@@ -15,27 +15,22 @@ use crate::{
 };
 
 #[tokio::test]
-async fn azure_uploads_mixed_batch_and_refreshes_affected_indexes() -> TestResult {
-    use rrepo_server::repository::upload::{RequestedTarget, prepare, upload};
-
+async fn azure_uploads_source_and_binary_archives() -> TestResult {
     let fixture = Fixture::start(Backend::Azure).await?;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let inputs = SOURCES
+    for file in SOURCES
         .iter()
         .map(|row| row.0)
         .chain(BINARIES.iter().map(|row| row.0))
-        .map(|file| {
-            let requested = RequestedTarget {
-                linux_distro: file.contains("/linux-").then(|| "noble".into()),
-                ..RequestedTarget::default()
-            };
-            prepare(root.join(file), &requested)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(
-        upload(&fixture.storage_client, &inputs, false, &|_| {}).await?,
-        inputs.len()
-    );
+    {
+        let path = root.join(file);
+        let path = path.to_str().unwrap();
+        let mut args = vec!["upload", path];
+        if file.contains("/linux-") {
+            args.extend(["--linux-distro", "noble"]);
+        }
+        run_local(&fixture, &args).await?;
+    }
     let indexes = check_uploaded(&fixture).await?;
     check_indexes(&fixture, &indexes).await?;
     assert!(lock::owner(&fixture.storage_client).await?.is_none());
@@ -43,7 +38,7 @@ async fn azure_uploads_mixed_batch_and_refreshes_affected_indexes() -> TestResul
 }
 
 #[tokio::test]
-async fn azure_deletes_selected_package_versions_together() -> TestResult {
+async fn azure_deletes_selected_package_versions() -> TestResult {
     let fixture = Fixture::start(Backend::Azure).await?;
     for &(file, digest, key, _) in SOURCES {
         fixture
@@ -71,10 +66,14 @@ async fn azure_deletes_selected_package_versions_together() -> TestResult {
         ("azidentity".into(), "1.2.0".parse()?),
     ];
     assert_eq!(
-        rrepo_server::repository::delete::delete(&fixture.storage_client, &selected, &|_| {})
-            .await?,
+        rrepo_server::repository::delete::select(&fixture.storage_client, &selected)
+            .await?
+            .len(),
         3
     );
+    for (package, version) in selected {
+        run_local(&fixture, &["delete", &package, version.as_ref()]).await?;
+    }
 
     let after = fixture.snapshot().await?;
     for (key, etag) in &before {
@@ -376,5 +375,20 @@ async fn check_replacement(fixture: &Fixture, cli: &ContainerAsync<GenericImage>
         }
     }
     assert!(lock::owner(&fixture.storage_client).await?.is_none());
+    Ok(())
+}
+
+async fn run_local(fixture: &Fixture, args: &[&str]) -> TestResult {
+    let output = timeout(
+        Duration::from_secs(90),
+        fixture.command().args(args).output(),
+    )
+    .await??;
+    assert!(
+        output.status.success(),
+        "{args:?}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(())
 }

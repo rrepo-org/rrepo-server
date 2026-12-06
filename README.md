@@ -10,8 +10,8 @@ The Rust workspace lives in `server/`. It currently contains:
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
 owns argument parsing, logging setup, dispatch, and error reporting. Each handler
 in `commands/` owns its connection prompts, form lifecycle, and progress cleanup.
-Each command updates native Cliclack widgets directly in its repository event callback;
-repository and storage operations do not depend on terminal widgets.
+Commands own writer locks, scheduling, and native Cliclack progress alongside each
+operation; repository and storage functions do not depend on terminal widgets.
 `connection.rs` holds complete Azure/S3 repository settings, the shared connection
 form, and private TOML history handling. Saved settings deserialize independently
 of Clap arguments. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
@@ -20,9 +20,11 @@ archive routes beside their handlers; `http/index.rs` does the same for indexes.
 and HTTP errors. `storage/` provides `StorageClient`, wrapping an Azure/S3 backend and a shared semaphore,
 with SDK-specific I/O in `azure.rs` and `s3.rs`. Settings are named
 `repository_config`; configured backend clients are named `storage_client`.
-Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
-handles writer coordination. `repository/upload.rs` and `repository/delete.rs`
-implement mutations; `commands/upload.rs` and `commands/delete.rs` collect CLI input.
+Within `repository/`, `rebuild.rs` provides inventory and description operations,
+and `lock.rs` provides the writer lock. `repository/upload.rs` inspects archives
+and checks destinations; `repository/delete.rs` selects matching artifacts.
+The corresponding command modules own the workflows; upload and delete share
+the index-refresh workflow in `commands/rebuild.rs`.
 `metadata.rs` interprets binary target metadata. Object-key rules live in `layout.rs`, with metadata
 validation and index assembly in `index.rs`. `lib.rs` exports the reusable HTTP,
 repository, and storage API; CLI modules belong only to the binary.
@@ -366,11 +368,12 @@ has one line whose status changes as it is processed. Full rebuilds
 show measured download bytes, then switch the same line to a spinner for
 extraction, DESCRIPTION comparison, and optional replacement. Uploads use one
 spinner through extraction, validation, archive upload, and DESCRIPTION saving.
-Each target has an index-publication bar, and rebuild
-also reports overall archive/index completion through lock release. Group timers
-start after input prompts. Delete shows each archive and DESCRIPTION removal on
-one changing line, with target index bars and overall completion. Deletions
-remain sequential. Commands
+Each target has one index bar; ordinary rebuilds use that same line while reading
+saved descriptions and publishing indexes. There is no overall progress bar.
+A temporary setup spinner covers connection, lock waiting, and inventory, then
+clears before artifact work begins. Group timers start after input prompts.
+Delete shows each archive and DESCRIPTION removal on one changing line, with
+target index bars. Deletions remain sequential. Commands
 finish their progress groups and close the form on success, error, or cancellation.
 Noninteractive runs retain plain logs; set `RUST_LOG` explicitly when you need
 diagnostic logs in a terminal.

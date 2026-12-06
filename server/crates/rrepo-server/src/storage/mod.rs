@@ -203,7 +203,11 @@ impl StorageClient {
         self.read_bounded_with_progress(key, limit, None).await
     }
 
-    pub(crate) async fn read_bounded_with_progress(
+    /// Reads a bounded object, reporting bytes received and the total size.
+    ///
+    /// # Errors
+    /// Returns storage errors or rejects objects exceeding the limit.
+    pub async fn read_bounded_with_progress(
         &self,
         key: &str,
         limit: u64,
