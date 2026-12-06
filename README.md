@@ -39,10 +39,27 @@ come from that provider's SDK.
 | `--s3-force-path-style` | `RREPO_S3_FORCE_PATH_STYLE` | Path-style S3 addressing for an emulator or compatible service |
 | `--listen` | `RREPO_LISTEN` | HTTP address, defaults to `127.0.0.1:8080` |
 
-Azure uses `azure_identity` 1.0's `ManagedIdentityCredential` directly. Run it
-on an Azure host with managed identity enabled. The public Azure service endpoint
-is derived from the storage account unless overridden. Entra authentication
-requires HTTPS. Local integration tests simulate the identity endpoint.
+Azure tries the SDK's managed identity credential, then its Azure CLI credential.
+On your machine, install Azure CLI and run `az login`; on Azure, enable managed
+identity. The public service endpoint is derived from the storage account unless
+overridden. Entra authentication requires HTTPS. Local integration tests simulate
+the identity endpoint.
+
+Automatic selection probes VM IMDS once with a one-second deadline and no retries;
+configured managed-identity endpoints bypass this discovery step. Both successful
+and unsuccessful discovery results are retained for the process lifetime, and
+concurrent requests share initial selection. Normal token acquisition is not
+limited to one second. Once a credential supplies a token, all clients and token
+refreshes reuse that provider. Authentication failures after selection and storage
+permission errors are reported without switching identities.
+
+Optionally set `AZURE_TOKEN_CREDENTIALS=AzureCliCredential` or
+`AZURE_TOKEN_CREDENTIALS=ManagedIdentityCredential` to use only that SDK credential.
+Values are case-insensitive; empty/unset selects the automatic chain, and unknown
+values are errors. Selection is read once per process. There is no auth CLI flag.
+CLI-only mode skips managed-identity discovery entirely. Azure CLI must be installed
+and authenticated in the same environment as the binary; the Docker images do not
+include it.
 
 ```sh
 rrepo-server --storage azure --azure-storage-account mypackages --bucket cran

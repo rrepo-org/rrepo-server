@@ -1,6 +1,7 @@
 //! Bucket operations shared by HTTP serving and repository reconstruction.
 
 mod azure;
+mod credential;
 mod s3;
 
 use std::{pin::Pin, sync::Arc};
