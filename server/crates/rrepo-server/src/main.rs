@@ -16,10 +16,10 @@ use error::Error;
 async fn main() -> miette::Result<ExitCode> {
     let Args {
         command,
-        connection,
+        repository,
         listen,
     } = Args::parse();
-    let connection = connection.map(RepositoryConfig::try_from).transpose()?;
+    let repository_config = repository.map(RepositoryConfig::try_from).transpose()?;
     let default_filter = match &command {
         Command::Upload(_) | Command::Delete { .. } if interactive() => "warn",
         _ => "rrepo_server=info",
@@ -31,13 +31,13 @@ async fn main() -> miette::Result<ExitCode> {
         )
         .init();
     let result = match command {
-        Command::Serve => commands::serve::run(connection, listen).await,
-        Command::Rebuild { full } => commands::rebuild::run(connection, full).await,
-        Command::Lock => commands::lock::run(connection).await,
-        Command::Unlock => commands::unlock::run(connection).await,
-        Command::Upload(options) => commands::upload::run(connection, options).await,
+        Command::Serve => commands::serve::run(repository_config, listen).await,
+        Command::Rebuild { full } => commands::rebuild::run(repository_config, full).await,
+        Command::Lock => commands::lock::run(repository_config).await,
+        Command::Unlock => commands::unlock::run(repository_config).await,
+        Command::Upload(options) => commands::upload::run(repository_config, options).await,
         Command::Delete { package, version } => {
-            commands::delete::run(connection, package, version).await
+            commands::delete::run(repository_config, package, version).await
         }
     };
     match result {

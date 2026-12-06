@@ -20,7 +20,7 @@ pub(crate) struct Args {
     #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
     pub(crate) listen: SocketAddr,
     #[command(flatten)]
-    pub(crate) connection: Option<RepositoryArgs>,
+    pub(crate) repository: Option<RepositoryArgs>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -61,20 +61,14 @@ impl TryFrom<RepositoryArgs> for RepositoryConfig {
 
     fn try_from(args: RepositoryArgs) -> Result<Self, Self::Error> {
         match args.storage {
-            Provider::Azure => {
-                if args.s3_force_path_style {
-                    return Err(ConfigError("--s3-force-path-style requires S3"));
-                }
-                let account = args
+            Provider::Azure => Ok(Self::Azure {
+                account: args
                     .azure_storage_account
-                    .ok_or(ConfigError("Azure requires --azure-storage-account"))?;
-                Ok(Self::Azure {
-                    account,
-                    bucket: args.bucket,
-                    endpoint: args.endpoint,
-                    ca_cert: args.azure_ca_cert,
-                })
-            }
+                    .expect("Clap requires the storage account for Azure"),
+                bucket: args.bucket,
+                endpoint: args.endpoint,
+                ca_cert: args.azure_ca_cert,
+            }),
             Provider::S3 => {
                 if args.azure_storage_account.is_some() || args.azure_ca_cert.is_some() {
                     return Err(ConfigError("Azure options require --storage azure"));
