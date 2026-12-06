@@ -25,9 +25,10 @@ Start the server with one command after setting the storage environment variable
 cargo run --manifest-path server/Cargo.toml -p rrepo-server
 ```
 
-The compiled `rrepo-server` binary accepts the same configuration. No config file
-or subcommand is required. Select a provider and an existing bucket; credentials
-come from that provider's SDK.
+The compiled `rrepo-server` binary accepts the same configuration. Serving needs
+explicit storage configuration through flags or environment variables. Interactive
+commands such as `rrepo-server upload` and `rrepo-server delete` can instead select
+a recent connection or prompt for a new one. Credentials come from the provider's SDK.
 
 | Flag | Environment variable | Purpose |
 | --- | --- | --- |
@@ -38,6 +39,39 @@ come from that provider's SDK.
 | `--azure-ca-cert` | `RREPO_AZURE_CA_CERT` | Optional additional trusted PEM certificate for a custom Azure endpoint |
 | `--s3-force-path-style` | `RREPO_S3_FORCE_PATH_STYLE` | Path-style S3 addressing for an emulator or compatible service |
 | `--listen` | `RREPO_LISTEN` | HTTP address, defaults to `127.0.0.1:8080` |
+
+Recent connections are stored in `connections.toml` in the user config directory,
+using `directories::ProjectDirs::from("org", "rrepo", "rrepo-server")`, matching
+RPX's qualifier and organization:
+
+- macOS: `~/Library/Application Support/org.rrepo.rrepo-server/connections.toml`
+- Linux: `$XDG_CONFIG_HOME/rrepo-server/connections.toml`, or
+  `~/.config/rrepo-server/connections.toml` when unset.
+- Windows: `%APPDATA%\rrepo\rrepo-server\config\connections.toml`.
+
+The file contains up to ten recently successful connections, most recent first:
+
+```toml
+[[connections]]
+storage = "azure"
+bucket = "packages"
+azure-storage-account = "mypackages"
+s3-force-path-style = false
+```
+
+Optional endpoints, additional CA certificate paths, and S3 path-style addressing
+are preserved. Credentials, tokens, and SDK identity selection are not saved.
+Connections are remembered only after bucket access succeeds in an interactive
+command; duplicates move to the front. Saving replaces the file atomically, and
+a history-write failure warns without blocking the storage operation.
+You can edit or remove entries in this TOML file.
+
+With no storage arguments or environment settings, an interactive command offers
+recent connections and **New connection**. Partial explicit configuration prompts
+only for missing required fields, never filling them from history. Fully specified
+commands bypass the connection form. Serving and noninteractive commands neither
+select from history nor write it: they require explicit configuration. To retain
+history in Docker, mount the container user's config directory persistently.
 
 Azure tries the SDK's managed identity credential, then its Azure CLI credential.
 On your machine, install Azure CLI and run `az login`; on Azure, enable managed

@@ -4,10 +4,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use r_metadata::Version;
 use rrepo_server::repository::{RSeries, upload::ArtifactKind};
 use rrepo_server::storage::{self, Storage};
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum Provider {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Provider {
     Azure,
     S3,
 }
@@ -20,24 +22,36 @@ pub(crate) struct Args {
     /// Address on which to serve HTTP.
     #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
     pub(crate) listen: SocketAddr,
+    #[command(flatten)]
+    pub(crate) connection: Connection,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, clap::Args, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct Connection {
     /// Object storage provider.
     #[arg(long, env = "RREPO_STORAGE", value_enum)]
-    storage: Provider,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) storage: Option<Provider>,
     /// Existing S3 bucket or Azure blob container.
     #[arg(long, env = "RREPO_BUCKET")]
-    pub(crate) bucket: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bucket: Option<String>,
     /// Override the service URL; include the account path for Azurite.
     #[arg(long, env = "RREPO_ENDPOINT")]
-    endpoint: Option<Url>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) endpoint: Option<Url>,
     /// Azure storage account name (not a tenant or subscription).
     #[arg(long, env = "RREPO_AZURE_STORAGE_ACCOUNT")]
-    azure_storage_account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) azure_storage_account: Option<String>,
     /// Additional trusted PEM certificate for a custom Azure endpoint.
     #[arg(long, env = "RREPO_AZURE_CA_CERT")]
-    azure_ca_cert: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) azure_ca_cert: Option<PathBuf>,
     /// Use path-style S3 addressing, for example with a local emulator.
     #[arg(long, env = "RREPO_S3_FORCE_PATH_STYLE")]
-    s3_force_path_style: bool,
+    pub(crate) s3_force_path_style: bool,
 }
 
 #[derive(Subcommand)]
@@ -94,8 +108,13 @@ pub(crate) fn interactive() -> bool {
 #[error("invalid configuration: {0}")]
 pub(crate) struct ConfigError(&'static str);
 
-impl Args {
+impl Connection {
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+        let provider = self.storage.ok_or(ConfigError("--storage is required"))?;
+        let bucket = self
+            .bucket
+            .as_deref()
+            .ok_or(ConfigError("--bucket is required"))?;
         if self.endpoint.as_ref().is_some_and(|endpoint| {
             !matches!(endpoint.scheme(), "http" | "https")
                 || endpoint.host_str().is_none()
@@ -108,12 +127,12 @@ impl Args {
                 "endpoint must be an HTTP(S) URL without credentials, query, or fragment",
             ));
         }
-        if self.bucket.trim().is_empty() || self.bucket.contains('/') {
+        if bucket.trim().is_empty() || bucket.contains('/') {
             return Err(ConfigError(
                 "bucket must be a nonempty bucket or container name",
             ));
         }
-        match self.storage {
+        match provider {
             Provider::Azure => {
                 if self.azure_storage_account.as_ref().is_none_or(|account| {
                     account.is_empty()
@@ -139,7 +158,11 @@ impl Args {
     }
 
     pub(crate) async fn connect(&self) -> Result<Storage, super::Error> {
-        match self.storage {
+        let bucket = self
+            .bucket
+            .as_deref()
+            .ok_or(ConfigError("--bucket is required"))?;
+        match self.storage.ok_or(ConfigError("--storage is required"))? {
             Provider::Azure => {
                 let account = self
                     .azure_storage_account
@@ -154,12 +177,12 @@ impl Args {
                 )?;
                 Ok(storage::azure_client(
                     endpoint,
-                    &self.bucket,
+                    bucket,
                     self.azure_ca_cert.as_deref(),
                 )?)
             }
             Provider::S3 => Ok(storage::s3_client(
-                self.bucket.clone(),
+                bucket.to_owned(),
                 self.endpoint.as_ref().map(Url::as_str),
                 self.s3_force_path_style,
             )

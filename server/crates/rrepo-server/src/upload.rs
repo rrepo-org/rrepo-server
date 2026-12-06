@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub(crate) async fn upload(args: &Args, options: UploadArgs) -> Result<(), Error> {
-    args.validate()?;
+    args.connection.validate()?;
     let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
     let storage = connect(args).await?;
     let count = repository::upload::upload(&storage, &inputs, force).await?;

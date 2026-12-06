@@ -1,4 +1,5 @@
 mod cli;
+mod connections;
 mod delete;
 mod upload;
 
@@ -33,6 +34,8 @@ enum Error {
     Storage(#[from] storage::Error),
     #[error("I/O failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("connection history: {0}")]
+    History(String),
 }
 
 #[tokio::main]
@@ -44,7 +47,9 @@ async fn main() -> ExitCode {
                 .unwrap_or_else(|_| "rrepo_server=info".into()),
         )
         .init();
-    let operation = async {
+    let is_command = args.command.is_some();
+    let operation = async move {
+        let args = tokio::task::spawn_blocking(move || connections::resolve(args)).await??;
         match &args.command {
             None => serve(&args).await,
             Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
@@ -56,7 +61,7 @@ async fn main() -> ExitCode {
             }
         }
     };
-    let result = if args.command.is_some() {
+    let result = if is_command {
         tokio::select! {
             result = operation => result,
             signal = tokio::signal::ctrl_c() => match signal {
@@ -77,9 +82,17 @@ async fn main() -> ExitCode {
 }
 
 async fn connect(args: &Args) -> Result<Storage, Error> {
-    args.validate()?;
-    let container = args.connect().await?;
+    args.connection.validate()?;
+    let container = args.connection.connect().await?;
     container.check_access().await?;
+    if cli::interactive() && args.command.is_some() {
+        let connection = args.connection.clone();
+        if let Err(error) =
+            tokio::task::spawn_blocking(move || connections::remember(&connection)).await?
+        {
+            tracing::warn!(%error, "could not save recent connection");
+        }
+    }
     Ok(container)
 }
 
@@ -120,7 +133,7 @@ async fn serve(args: &Args) -> Result<(), Error> {
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
     };
-    tracing::info!(address = %listener.local_addr()?, bucket = %args.bucket, "serving read-only blobs");
+    tracing::info!(address = %listener.local_addr()?, bucket = args.connection.bucket.as_deref(), "serving read-only blobs");
     axum::serve(listener, rrepo_server::router(container))
         .with_graceful_shutdown(shutdown)
         .await?;

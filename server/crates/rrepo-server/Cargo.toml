@@ -19,6 +19,7 @@ azure_storage_blob = "1.1"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 cliclack = "0.5"
+directories = "6.0.0"
 flate2 = "1"
 futures-util = "0.3"
 miette = { version = "7", features = ["fancy"] }
@@ -28,12 +29,15 @@ r-metadata = "0.4"
 r-packages-parser = "0.4"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
 target-lexicon = "0.13.6"
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "process", "time"] }
+toml = "1.2.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-url = "2"
+url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
@@ -42,6 +46,5 @@ rcgen = "0.14"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 serde_json = "1"
 sha2 = "0.10"
-tempfile = "3"
 testcontainers = "0.27"
 tokio = { version = "1", features = ["test-util"] }
