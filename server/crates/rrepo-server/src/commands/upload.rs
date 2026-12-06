@@ -1,6 +1,5 @@
 use std::{
     io::ErrorKind,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -12,23 +11,19 @@ use rrepo_server::repository::{
 use super::interruptible;
 use crate::{
     Error,
-    cli::{UploadArgs, interactive},
-    connection::{RepositoryConfig, connect, resolve},
+    cli::{UploadArgs, UploadOptions, interactive},
+    connection::{connect, resolve},
 };
 
-pub(crate) async fn run(
-    repository_config: Option<RepositoryConfig>,
-    storage_concurrency: NonZeroUsize,
-    options: UploadArgs,
-) -> Result<(), Error> {
+pub(crate) async fn run(args: UploadArgs) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("rrepo-server · upload")?;
     }
     let mut progress = None;
     let result = interruptible(async {
         let repository_config =
-            tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
+            tokio::task::spawn_blocking(move || resolve(args.client.repository)).await??;
+        let (inputs, force) = tokio::task::spawn_blocking(move || prepare(args.options)).await??;
         if interactive() {
             progress = Some(cliclack::multi_progress("Upload"));
         }
@@ -38,7 +33,7 @@ pub(crate) async fn run(
             bar.start("Connecting to repository");
             bar
         });
-        let storage_client = connect(repository_config, storage_concurrency).await?;
+        let storage_client = connect(repository_config, args.client.storage_concurrency).await?;
         if let Some(bar) = connecting {
             bar.clear();
         }
@@ -81,7 +76,7 @@ pub(crate) async fn run(
     }
 }
 
-fn prepare(options: UploadArgs) -> Result<(Vec<Upload>, bool), Error> {
+fn prepare(options: UploadOptions) -> Result<(Vec<Upload>, bool), Error> {
     let (paths, force) = match options.file {
         Some(path) => (vec![path], options.force),
         None => select_files(options.force)?,

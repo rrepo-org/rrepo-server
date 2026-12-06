@@ -12,7 +12,10 @@ use rrepo_server::storage::{self, StorageClient};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use url::Url;
 
-use crate::{Error, cli::interactive};
+use crate::{
+    Error,
+    cli::{RepositoryArgs, interactive},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Provider {
@@ -47,6 +50,33 @@ pub(crate) enum RepositoryConfig {
         #[serde(default, rename = "s3-force-path-style")]
         force_path_style: bool,
     },
+}
+
+impl TryFrom<RepositoryArgs> for RepositoryConfig {
+    type Error = ConfigError;
+
+    fn try_from(args: RepositoryArgs) -> Result<Self, Self::Error> {
+        match args.storage {
+            Provider::Azure => Ok(Self::Azure {
+                account: args
+                    .azure_storage_account
+                    .expect("Clap requires the storage account for Azure"),
+                bucket: args.bucket,
+                endpoint: args.endpoint,
+                ca_cert: args.azure_ca_cert,
+            }),
+            Provider::S3 => {
+                if args.azure_storage_account.is_some() || args.azure_ca_cert.is_some() {
+                    return Err(ConfigError("Azure options require --storage azure"));
+                }
+                Ok(Self::S3 {
+                    bucket: args.bucket,
+                    endpoint: args.endpoint,
+                    force_path_style: args.s3_force_path_style,
+                })
+            }
+        }
+    }
 }
 
 impl RepositoryConfig {
@@ -146,10 +176,9 @@ fn read(path: &Path) -> Result<History, Error> {
     Ok(history)
 }
 
-pub(crate) fn resolve(
-    repository_config: Option<RepositoryConfig>,
-) -> Result<RepositoryConfig, Error> {
-    if let Some(repository_config) = repository_config {
+pub(crate) fn resolve(repository: Option<RepositoryArgs>) -> Result<RepositoryConfig, Error> {
+    if let Some(repository) = repository {
+        let repository_config = RepositoryConfig::try_from(repository)?;
         if interactive() {
             cliclack::log::info(format!("Repository: {}", label(&repository_config)))?;
         }

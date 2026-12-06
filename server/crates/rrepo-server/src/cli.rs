@@ -10,26 +10,13 @@ use r_metadata::Version;
 use rrepo_server::repository::{RSeries, upload::ArtifactKind};
 use url::Url;
 
-use crate::connection::{ConfigError, Provider, RepositoryConfig, parse_endpoint};
+use crate::connection::{Provider, parse_endpoint};
 
 #[derive(Parser)]
 #[command(version, about = "Bucket-backed R repository")]
 pub(crate) struct Args {
     #[command(subcommand)]
     pub(crate) command: Command,
-    /// Address on which to serve HTTP.
-    #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
-    pub(crate) listen: SocketAddr,
-    /// Maximum simultaneous storage operations and rebuild archive jobs.
-    #[arg(
-        long,
-        global = true,
-        env = "RREPO_STORAGE_CONCURRENCY",
-        default_value = "8"
-    )]
-    pub(crate) storage_concurrency: NonZeroUsize,
-    #[command(flatten)]
-    pub(crate) repository: Option<RepositoryArgs>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -37,13 +24,13 @@ pub(crate) struct Args {
 pub(crate) struct RepositoryArgs {
     /// Object storage provider.
     #[arg(long, env = "RREPO_STORAGE", value_enum, required = false)]
-    storage: Provider,
+    pub(crate) storage: Provider,
     /// Existing S3 bucket or Azure blob container.
     #[arg(long, env = "RREPO_BUCKET", required = false)]
-    bucket: String,
+    pub(crate) bucket: String,
     /// Override the service URL; include the account path for Azurite.
     #[arg(long, env = "RREPO_ENDPOINT", value_parser = parse_endpoint)]
-    endpoint: Option<Url>,
+    pub(crate) endpoint: Option<Url>,
     /// Azure storage account name (not a tenant or subscription).
     #[arg(
         long,
@@ -51,7 +38,7 @@ pub(crate) struct RepositoryArgs {
         required_if_eq("storage", "azure"),
         conflicts_with = "s3_force_path_style"
     )]
-    azure_storage_account: Option<String>,
+    pub(crate) azure_storage_account: Option<String>,
     /// Additional trusted PEM certificate for a custom Azure endpoint.
     #[arg(
         long,
@@ -59,68 +46,87 @@ pub(crate) struct RepositoryArgs {
         requires = "azure_storage_account",
         conflicts_with = "s3_force_path_style"
     )]
-    azure_ca_cert: Option<PathBuf>,
+    pub(crate) azure_ca_cert: Option<PathBuf>,
     /// Use path-style S3 addressing, for example with a local emulator.
     #[arg(long, env = "RREPO_S3_FORCE_PATH_STYLE")]
-    s3_force_path_style: bool,
-}
-
-impl TryFrom<RepositoryArgs> for RepositoryConfig {
-    type Error = ConfigError;
-
-    fn try_from(args: RepositoryArgs) -> Result<Self, Self::Error> {
-        match args.storage {
-            Provider::Azure => Ok(Self::Azure {
-                account: args
-                    .azure_storage_account
-                    .expect("Clap requires the storage account for Azure"),
-                bucket: args.bucket,
-                endpoint: args.endpoint,
-                ca_cert: args.azure_ca_cert,
-            }),
-            Provider::S3 => {
-                if args.azure_storage_account.is_some() || args.azure_ca_cert.is_some() {
-                    return Err(ConfigError("Azure options require --storage azure"));
-                }
-                Ok(Self::S3 {
-                    bucket: args.bucket,
-                    endpoint: args.endpoint,
-                    force_path_style: args.s3_force_path_style,
-                })
-            }
-        }
-    }
+    pub(crate) s3_force_path_style: bool,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Start the read-only HTTP server.
-    Serve,
+    Serve(ServeArgs),
     /// Upload source and binary archives, inferring each artifact's target.
     Upload(UploadArgs),
     /// Delete a package version, or select multiple versions interactively, across all targets.
-    Delete {
-        /// Package name. Select interactively if omitted.
-        #[arg(requires = "version")]
-        package: Option<String>,
-        /// Package version to remove from every target.
-        #[arg(requires = "package")]
-        version: Option<Version>,
-    },
+    Delete(DeleteArgs),
     /// Show the current writer lock owner, without acquiring a lock.
-    Lock,
+    Lock(LockArgs),
     /// Clear the current lock. Stop its previous writer before using this command.
-    Unlock,
+    Unlock(LockArgs),
     /// Regenerate source and binary indexes from saved descriptions.
-    Rebuild {
-        /// Re-extract all descriptions from archives before rebuilding indexes.
-        #[arg(long)]
-        full: bool,
-    },
+    Rebuild(RebuildArgs),
+}
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("serve_repository").args(["storage"]).required(true)))]
+pub(crate) struct ServeArgs {
+    #[command(flatten)]
+    pub(crate) repository: RepositoryArgs,
+    /// Maximum simultaneous storage operations.
+    #[arg(long, env = "RREPO_STORAGE_CONCURRENCY", default_value = "8")]
+    pub(crate) storage_concurrency: NonZeroUsize,
+    /// Address on which to serve HTTP.
+    #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
+    pub(crate) listen: SocketAddr,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ClientArgs {
+    #[command(flatten)]
+    pub(crate) repository: Option<RepositoryArgs>,
+    /// Maximum simultaneous storage operations and rebuild archive jobs.
+    #[arg(long, env = "RREPO_STORAGE_CONCURRENCY", default_value = "8")]
+    pub(crate) storage_concurrency: NonZeroUsize,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct LockArgs {
+    #[command(flatten)]
+    pub(crate) repository: Option<RepositoryArgs>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct DeleteArgs {
+    #[command(flatten)]
+    pub(crate) client: ClientArgs,
+    /// Package name. Select interactively if omitted.
+    #[arg(requires = "version")]
+    pub(crate) package: Option<String>,
+    /// Package version to remove from every target.
+    #[arg(requires = "package")]
+    pub(crate) version: Option<Version>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct RebuildArgs {
+    #[command(flatten)]
+    pub(crate) client: ClientArgs,
+    /// Re-extract all descriptions from archives before rebuilding indexes.
+    #[arg(long)]
+    pub(crate) full: bool,
 }
 
 #[derive(clap::Args)]
 pub(crate) struct UploadArgs {
+    #[command(flatten)]
+    pub(crate) client: ClientArgs,
+    #[command(flatten)]
+    pub(crate) options: UploadOptions,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct UploadOptions {
     /// One local package archive. Omit to select multiple files interactively.
     pub(crate) file: Option<PathBuf>,
     /// Replace existing artifacts; otherwise an existing destination is an error.

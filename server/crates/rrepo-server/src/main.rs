@@ -9,22 +9,13 @@ use clap::Parser;
 use rrepo_server::storage;
 
 use cli::{Args, Command, interactive};
-use connection::RepositoryConfig;
 use error::Error;
 
 #[tokio::main]
 async fn main() -> miette::Result<ExitCode> {
-    let Args {
-        command,
-        repository,
-        listen,
-        storage_concurrency,
-    } = Args::parse();
-    let repository_config = repository.map(RepositoryConfig::try_from).transpose()?;
+    let Args { command } = Args::parse();
     let default_filter = match &command {
-        Command::Upload(_) | Command::Delete { .. } | Command::Rebuild { .. } if interactive() => {
-            "warn"
-        }
+        Command::Upload(_) | Command::Delete(_) | Command::Rebuild(_) if interactive() => "warn",
         _ => "rrepo_server=info",
     };
     tracing_subscriber::fmt()
@@ -34,20 +25,12 @@ async fn main() -> miette::Result<ExitCode> {
         )
         .init();
     let result = match command {
-        Command::Serve => {
-            commands::serve::run(repository_config, storage_concurrency, listen).await
-        }
-        Command::Rebuild { full } => {
-            commands::rebuild::run(repository_config, storage_concurrency, full).await
-        }
-        Command::Lock => commands::lock::run(repository_config, storage_concurrency).await,
-        Command::Unlock => commands::unlock::run(repository_config, storage_concurrency).await,
-        Command::Upload(options) => {
-            commands::upload::run(repository_config, storage_concurrency, options).await
-        }
-        Command::Delete { package, version } => {
-            commands::delete::run(repository_config, storage_concurrency, package, version).await
-        }
+        Command::Serve(args) => commands::serve::run(args).await,
+        Command::Rebuild(args) => commands::rebuild::run(args).await,
+        Command::Lock(args) => commands::lock::run(args).await,
+        Command::Unlock(args) => commands::unlock::run(args).await,
+        Command::Upload(args) => commands::upload::run(args).await,
+        Command::Delete(args) => commands::delete::run(args).await,
     };
     match result {
         Ok(()) => Ok(ExitCode::SUCCESS),

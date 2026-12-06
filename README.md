@@ -56,7 +56,9 @@ HTTP downloads. A streamed response holds its permit until EOF or cancellation.
 Rebuild also bounds whole archive jobs by the same limit, including extraction
 and sidecar publication. This is a per-process limit, not a bucket-wide limit;
 writer locking remains separate. It is a runtime option, not saved in connection
-history, and can appear before or after a subcommand.
+history. Flags follow the command: `rrepo-server rebuild --storage-concurrency 4`.
+`serve`, `upload`, `delete`, and `rebuild` expose this setting; `lock` and
+`unlock` use the default budget. `--listen` belongs only to `serve`.
 
 Recent connections are stored in `connections.toml` in the user config directory,
 using `directories::ProjectDirs::from("org", "rrepo", "rrepo-server")`, matching
@@ -74,7 +76,6 @@ The file contains up to ten recently successful connections, most recent first:
 storage = "azure"
 bucket = "packages"
 azure-storage-account = "mypackages"
-s3-force-path-style = false
 ```
 
 Optional endpoints, additional CA certificate paths, and S3 path-style addressing
@@ -121,7 +122,7 @@ and authenticated in the same environment as the binary; the Docker images do no
 include it.
 
 ```sh
-rrepo-server --storage azure --azure-storage-account mypackages --bucket cran serve
+rrepo-server serve --storage azure --azure-storage-account mypackages --bucket cran
 ```
 
 **AWS S3 support is experimental, with best-effort emulator testing.** Azure is
@@ -135,7 +136,7 @@ no duplicate application flags for AWS keys or region.
 
 ```sh
 AWS_PROFILE=development AWS_REGION=eu-central-1 \
-  rrepo-server --storage s3 --bucket my-r-packages serve
+  rrepo-server serve --storage s3 --bucket my-r-packages
 ```
 
 Configuration and bucket access are checked at startup. Startup does not

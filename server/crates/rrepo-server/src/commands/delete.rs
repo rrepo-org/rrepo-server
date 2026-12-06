@@ -1,31 +1,25 @@
-use std::{io::ErrorKind, num::NonZeroUsize};
+use std::io::ErrorKind;
 
-use r_metadata::Version;
 use rrepo_server::repository;
 
 use super::interruptible;
 use crate::{
     Error,
-    cli::interactive,
-    connection::{RepositoryConfig, connect, resolve},
+    cli::{DeleteArgs, interactive},
+    connection::{connect, resolve},
 };
 
-pub(crate) async fn run(
-    repository_config: Option<RepositoryConfig>,
-    storage_concurrency: NonZeroUsize,
-    package: Option<String>,
-    version: Option<Version>,
-) -> Result<(), Error> {
+pub(crate) async fn run(args: DeleteArgs) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("rrepo-server · delete")?;
     }
     let mut progress = None;
     let result = interruptible(async {
         let repository_config =
-            tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        let storage_client = connect(repository_config, storage_concurrency).await?;
+            tokio::task::spawn_blocking(move || resolve(args.client.repository)).await??;
+        let storage_client = connect(repository_config, args.client.storage_concurrency).await?;
 
-        let packages = match (package, version) {
+        let packages = match (args.package, args.version) {
             (Some(package), Some(version)) => vec![(package, version)],
             (None, None) if interactive() => {
                 let choices = repository::delete::choices(&storage_client).await?;

@@ -1,28 +1,24 @@
-use std::{io::ErrorKind, num::NonZeroUsize};
+use std::io::ErrorKind;
 
 use rrepo_server::repository::rebuild;
 
 use super::interruptible;
 use crate::{
     Error,
-    cli::interactive,
-    connection::{RepositoryConfig, connect, resolve},
+    cli::{RebuildArgs, interactive},
+    connection::{connect, resolve},
 };
 
-pub(crate) async fn run(
-    repository_config: Option<RepositoryConfig>,
-    storage_concurrency: NonZeroUsize,
-    full: bool,
-) -> Result<(), Error> {
+pub(crate) async fn run(args: RebuildArgs) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("rrepo-server · rebuild")?;
     }
     let mut progress = None;
     let result = interruptible(async {
         let repository_config =
-            tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
+            tokio::task::spawn_blocking(move || resolve(args.client.repository)).await??;
         if interactive() {
-            progress = Some(cliclack::multi_progress(if full {
+            progress = Some(cliclack::multi_progress(if args.full {
                 "Full rebuild"
             } else {
                 "Rebuild"
@@ -33,11 +29,11 @@ pub(crate) async fn run(
             bar.start("Connecting to repository");
             bar
         });
-        let storage_client = connect(repository_config, storage_concurrency).await?;
+        let storage_client = connect(repository_config, args.client.storage_concurrency).await?;
         if let Some(bar) = connecting {
             bar.clear();
         }
-        Ok(rebuild(&storage_client, full, progress.as_ref()).await?)
+        Ok(rebuild(&storage_client, args.full, progress.as_ref()).await?)
     })
     .await;
     if let Some(progress) = &progress {
