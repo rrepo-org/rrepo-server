@@ -49,15 +49,15 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
     }
     cliclack::intro("Upload packages")?;
     let mut candidates = Vec::new();
-    discover_archives(Path::new("."), 2, &mut candidates)?;
+    discover_archives(Path::new("."), &mut candidates)?;
     candidates.sort();
     let mut paths = Vec::new();
     let mut manual = candidates.is_empty();
     if manual {
-        cliclack::log::info("No archives found in the current directory or two levels below it.")?;
+        cliclack::log::info("No archives found in the current directory tree.")?;
     } else {
         cliclack::log::info(
-            "Archives in the current directory and two levels below it.\nType to filter, Space to select, Enter to continue.",
+            "Archives in the current directory tree.\nType to filter, Space to select, Enter to continue.",
         )?;
         let mut picker = cliclack::multiselect("Package archives")
             .filter_mode()
@@ -99,19 +99,15 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
     Ok((paths, force))
 }
 
-fn discover_archives(
-    directory: &Path,
-    depth: usize,
-    paths: &mut Vec<PathBuf>,
-) -> std::io::Result<()> {
+fn discover_archives(directory: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if file_type.is_dir() {
-            if depth > 0 && !name.starts_with('.') {
-                discover_archives(&entry.path(), depth - 1, paths)?;
+            if !name.starts_with('.') {
+                discover_archives(&entry.path(), paths)?;
             }
         } else if file_type.is_file()
             && [".tar.gz", ".tgz", ".zip"]

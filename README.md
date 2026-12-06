@@ -263,7 +263,7 @@ x86_64 platform.
 
 Fully specified commands do not prompt. Bare `upload` requires a terminal and
 opens Cliclack's searchable multiselect with `.tar.gz`, `.tgz`, and `.zip` files
-from the current directory and two subdirectory levels below it. Build/output
+from the current directory tree, with no depth limit. Build/output
 directories and Git-ignored files are included; hidden directories and directory
 symlinks are not traversed. Paths are sorted, with nothing selected initially:
 type to filter, Space to select, and Enter to continue. Choose "Enter another
