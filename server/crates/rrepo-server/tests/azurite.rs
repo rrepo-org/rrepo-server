@@ -3,7 +3,6 @@ use std::error::Error;
 use azure_storage::{CloudLocation, StorageCredentials};
 use azure_storage_blobs::prelude::{ClientBuilder, ContainerClient};
 use reqwest::{Client, Method, StatusCode};
-use rrepo_server::BlobListing;
 use testcontainers_modules::{
     azurite::{Azurite, BLOB_PORT},
     testcontainers::runners::AsyncRunner,
@@ -48,7 +47,7 @@ async fn reads_azurite_without_exposing_mutations() -> TestResult {
         http.get(format!("{base}/healthz")).send().await?.status(),
         StatusCode::OK
     );
-    assert_listing(&http, &base).await?;
+    assert_listing_unavailable(&http, &base).await?;
     assert_downloads(&http, &base, &payload).await?;
     assert_read_only(&http, &base).await?;
 
@@ -97,50 +96,17 @@ async fn seed(container: &ContainerClient, payload: &[u8]) -> TestResult {
     Ok(())
 }
 
-async fn assert_listing(http: &Client, base: &str) -> TestResult {
-    let mut marker = None;
-    let mut names = Vec::new();
-    loop {
-        let mut request = http.get(format!("{base}/blobs")).query(&[("limit", "2")]);
-        if let Some(ref marker) = marker {
-            request = request.query(&[("marker", marker)]);
+async fn assert_listing_unavailable(http: &Client, base: &str) -> TestResult {
+    for path in ["blobs", "blobs?prefix=packages/&limit=2&marker=test"] {
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(
+                http.request(method, format!("{base}/{path}"))
+                    .send()
+                    .await?
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
         }
-        let page: BlobListing = request.send().await?.error_for_status()?.json().await?;
-        assert!(page.blobs.len() <= 2);
-        names.extend(page.blobs.into_iter().map(|blob| blob.name));
-        marker = page.next_marker;
-        if marker.is_none() {
-            break;
-        }
-    }
-    assert_eq!(
-        names,
-        [
-            "empty",
-            "indexes/source/PACKAGES",
-            "names/space and % sign.txt",
-            "packages/source/example/1.0/example_1.0.tar.gz"
-        ]
-    );
-    let filtered: BlobListing = http
-        .get(format!("{base}/blobs"))
-        .query(&[("prefix", "indexes/")])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(filtered.blobs.len(), 1);
-    assert_eq!(filtered.blobs[0].name, "indexes/source/PACKAGES");
-    for limit in ["0", "5001"] {
-        assert_eq!(
-            http.get(format!("{base}/blobs"))
-                .query(&[("limit", limit)])
-                .send()
-                .await?
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
     }
     Ok(())
 }
@@ -188,7 +154,6 @@ async fn assert_downloads(http: &Client, base: &str, payload: &[u8]) -> TestResu
 
 async fn assert_read_only(http: &Client, base: &str) -> TestResult {
     for path in [
-        "blobs",
         "blobs/empty",
         "blobs/packages/source/example/1.0/example_1.0.tar.gz",
     ] {

@@ -43,9 +43,6 @@ HTTP routes:
 - `GET /src/contrib/<package>_<version>.tar.gz`: the original source archive.
   These routes also support `HEAD`. Use the server root as the R repository URL.
 - `GET /healthz`: process health.
-- `GET /blobs`: JSON listing with `blobs` (name and size) and `next_marker`.
-  Optional query parameters: `prefix`, `limit` (1–5000), and `marker` from the
-  previous page. URL-encode query values.
 - `GET /blobs/<key>`: stream a blob, including nested keys.
 - `HEAD /blobs/<key>`: blob headers without downloading the body.
 
@@ -117,7 +114,7 @@ cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locke
 
 The integration tests require a running Docker daemon. Testcontainers starts
 Azurite on dynamically assigned ports, creates and seeds a temporary container,
-then checks pagination, prefix filtering, streamed downloads, empty and missing
+then checks that HTTP blob listing is unavailable, streamed downloads, empty and missing
 blobs, encoded keys, HEAD requests, and rejection of writes. Testcontainers
 removes the emulator afterward. No Azure account is needed.
 The repository test seeds four pinned source archives from three finccam packages,

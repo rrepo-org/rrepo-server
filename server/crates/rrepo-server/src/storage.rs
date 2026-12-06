@@ -1,7 +1,5 @@
 //! Azure client construction and blob I/O, independent of HTTP and repository rules.
 
-use std::num::NonZeroU32;
-
 use azure_core::{Url, prelude::IfMatchCondition};
 use azure_storage::{CloudLocation, StorageCredentials};
 use azure_storage_blobs::{
@@ -35,49 +33,6 @@ pub fn container_client(
 pub async fn check_access(container: &ContainerClient) -> azure_core::Result<()> {
     container.get_properties().await?;
     Ok(())
-}
-
-pub(crate) struct BlobItem {
-    pub name: String,
-    pub size: u64,
-}
-
-pub(crate) struct BlobPage {
-    pub blobs: Vec<BlobItem>,
-    pub next_marker: Option<String>,
-}
-
-pub(crate) async fn list_page(
-    container: &ContainerClient,
-    prefix: Option<String>,
-    marker: Option<String>,
-    limit: Option<NonZeroU32>,
-) -> azure_core::Result<Option<BlobPage>> {
-    let mut request = container.list_blobs();
-    if let Some(limit) = limit {
-        request = request.max_results(limit);
-    }
-    if let Some(prefix) = prefix {
-        request = request.prefix(prefix);
-    }
-    if let Some(marker) = marker {
-        request = request.marker(marker);
-    }
-    Ok(request
-        .into_stream()
-        .try_next()
-        .await?
-        .map(|page| BlobPage {
-            blobs: page
-                .blobs
-                .blobs()
-                .map(|blob| BlobItem {
-                    name: blob.name.clone(),
-                    size: blob.properties.content_length,
-                })
-                .collect(),
-            next_marker: page.next_marker.map(|marker| marker.as_str().to_owned()),
-        }))
 }
 
 pub(crate) async fn list_keys(

@@ -4,4 +4,4 @@ mod http;
 pub mod repository;
 pub mod storage;
 
-pub use http::{BlobEntry, BlobListing, router};
+pub use http::router;
