@@ -1,4 +1,8 @@
-use std::{io::IsTerminal, net::SocketAddr, path::PathBuf};
+use std::{
+    io::{IsTerminal, stderr, stdin},
+    net::SocketAddr,
+    path::PathBuf,
+};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use r_metadata::Version;
@@ -103,7 +107,7 @@ pub(crate) struct UploadArgs {
 }
 
 pub(crate) fn interactive() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    stdin().is_terminal() && stderr().is_terminal()
 }
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
