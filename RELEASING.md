@@ -9,6 +9,7 @@ HTTP server in the RPX/Rrepo ecosystem, separate from the managed Rrepo product.
 
 Cargo Dist builds native binaries for macOS Intel/Apple Silicon, Linux x86_64/ARM64,
 and Windows x64, with shell and PowerShell installers and SHA-256 checksums.
+The installers also install Cargo Dist's standalone `rrepo-server-update` program.
 Windows executables and the PowerShell installer use Azure Artifact Signing.
 GitHub attestations cover the final release artifacts. Apple Developer ID signing
 and notarization are not configured.
@@ -72,9 +73,15 @@ configured as environment secrets and are identifiers, not credentials.
 
 ## Maintain the workflows
 
-Use Cargo Dist **0.33.0**, matching RPX. Version 0.34.0 generated invalid `$/.github/`
+Install Cargo Dist **0.33.0**, matching RPX, using its official installer:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh
+```
+
+Version 0.34.0 generated invalid `$/.github/`
 paths for this configuration's reusable workflows during setup. Upgrade only
-after generation and Actionlint pass; do not hand-edit `release.yml`.
+after generation and CI pass; do not hand-edit `release.yml`.
 
 Edit `dist-workspace.toml`, `.github/build-setup.yml`, and the custom reusable
 workflows, then run `cargo dist generate`. Action pins for generated steps live

@@ -1,590 +1,295 @@
 # rrepo-server
 
-Manage a CRAN repository in Azure Blob Storage or S3, with optional HTTP serving.
-Part of the RPX/Rrepo ecosystem; separate from the managed Rrepo product.
+Publish your team's R packages to your own object storage and install them through
+standard R repository URLs. `rrepo-server` manages source and binary archives,
+generates CRAN-style indexes, and optionally serves them over HTTP.
 
-Release preparation for **0.1.0** uses Cargo Dist for native binaries and installers,
-and Docker Bake for the runtime and Ubuntu CI images. See [RELEASING.md](RELEASING.md)
-for signing, supported platforms, and the release process. The project is
-[MIT licensed](LICENSE); vendored code retains its own license.
+Use it from your terminal to publish a package, or from CI to publish the outputs
+of your build matrix. Uploads and deletes connect directly to storage: a running
+server is only needed if you want to use its HTTP frontend.
 
-The repository root is the Cargo workspace. It contains:
+Azure Blob Storage is the primary backend. **S3 support is experimental and tested
+on a best-effort basis.** This is a self-hosted tool in the RPX/Rrepo ecosystem,
+separate from the managed Rrepo product.
 
-- `r-archive`: archive handling vendored from rrepo-org/r-package-installer.
-- `rrepo-server`: an Axum server for source and binary repositories, with explicit index rebuilding and local batch upload/delete commands.
+## Install
 
-Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
-owns argument parsing, logging setup, dispatch, and error reporting. Each handler
-in `commands/` owns its connection prompts, form lifecycle, and progress cleanup.
-Commands own writer locks, scheduling, and native Cliclack progress alongside each
-operation; repository and storage functions do not depend on terminal widgets.
-`connection.rs` holds complete Azure/S3 repository settings, the shared connection
-form, and private TOML history handling. Saved settings deserialize independently
-of Clap arguments. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
-archive routes beside their handlers; `http/index.rs` does the same for indexes.
-`http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
-and HTTP errors. `storage/` provides `StorageClient`, wrapping an Azure/S3 backend and a shared semaphore,
-with SDK-specific I/O in `azure.rs` and `s3.rs`. Settings are named
-`repository_config`; configured backend clients are named `storage_client`.
-Within `repository/`, `rebuild.rs` provides inventory and description operations,
-and `lock.rs` provides the writer lock. `repository/upload.rs` inspects archives
-and checks destinations; `repository/delete.rs` selects matching artifacts.
-The corresponding command modules own the workflows; upload and delete share
-the index-refresh workflow in `commands/rebuild.rs`.
-`metadata.rs` interprets binary target metadata. Object-key rules live in `layout.rs`, with metadata
-validation and index assembly in `index.rs`. `lib.rs` exports the reusable HTTP,
-repository, and storage API; CLI modules belong only to the binary.
+Native binaries support macOS Intel/Apple Silicon, Linux x86_64/ARM64, and Windows
+x64. Download an archive from [Releases](https://github.com/rrepo-org/rrepo-server/releases),
+or use an installer:
 
-Start the server with one command after setting the storage environment variables:
+> The first release, 0.1.0, is being prepared. These installers and published images
+> become available when it is released. To try the checkout now, see
+> [building locally](CONTRIBUTING.md#build-locally).
+
+macOS and Linux:
 
 ```sh
-cargo run -p rrepo-server -- serve
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rrepo-org/rrepo-server/releases/latest/download/rrepo-server-installer.sh | sh
 ```
 
-Clap requires a subcommand and handles missing-command help itself (exit code 2).
-Use `rrepo-server --help` for help with a successful exit, or `rrepo-server serve`
-to start the server; incomplete configuration still reports the missing fields.
+Windows PowerShell:
 
-The compiled `rrepo-server` binary accepts the same configuration. Serving needs
-explicit storage configuration through flags or environment variables. Interactive
-commands such as `rrepo-server upload` and `rrepo-server delete` can instead select
-a recent connection or prompt for a new one. Credentials come from the provider's SDK.
+```powershell
+irm https://github.com/rrepo-org/rrepo-server/releases/latest/download/rrepo-server-installer.ps1 | iex
+```
 
-| Flag | Environment variable | Purpose |
+The installers also install `rrepo-server-update`. Run it to update to the latest
+release. Docker users update by pulling a newer image instead.
+
+```sh
+rrepo-server --help
+rrepo-server-update
+```
+
+## Publish your first package
+
+You need an existing Azure storage account and blob container. The CLI does not
+provision storage. Your identity needs **Storage Blob Data Contributor** access to
+the container for uploads, deletions, and rebuilding. A serving identity only
+needs **Storage Blob Data Reader** access.
+
+For local use, install [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli),
+sign in, and open the upload form from a directory containing your built packages:
+
+```sh
+az login
+rrepo-server upload
+```
+
+Choose **New connection**, enter the storage account and container, then select
+archives. The picker searches the current directory and its subdirectories for
+`.tar.gz`, `.tgz`, and `.zip` files, including build directories. Type to filter,
+press Space to select, and Enter to continue. Hidden directories and directory
+symlinks are skipped.
+
+The form remembers successful repository connections locally, without credentials.
+Later commands offer those connections again. To upload a file outside the current
+tree, provide its path explicitly:
+
+```sh
+rrepo-server upload /path/to/mypackage_1.0.0.tar.gz
+```
+
+Upload extracts the package's DESCRIPTION and updates the affected indexes.
+Existing files are not replaced unless you pass `--force` or enable replacement
+in the form.
+
+### Source and binary packages
+
+Upload actual R package archives, not ZIP bundles containing release artifacts.
+Package name and version come from DESCRIPTION. Binary metadata identifies the
+R series and platform where available; missing information is requested in the
+form, or reported as an error in noninteractive use.
+
+| Archive | Target selection |
+| --- | --- |
+| Source `.tar.gz` | Inferred from the package |
+| Windows `.zip` | Windows x86_64; R series from binary metadata |
+| macOS `.tgz` | Platform and R series from binary metadata; use `--platform` for an unrecognized platform |
+| Linux binary `.tar.gz` | Architecture and R series from binary metadata; Ubuntu release must be supplied |
+
+Linux uploads support Ubuntu **26.04 LTS (`resolute`)**, **24.04 LTS (`noble`)**, and
+**22.04 LTS (`jammy`)**. The interactive form defaults to Noble. In CI, pass the
+release used to build the package:
+
+```sh
+rrepo-server upload mypackage_1.0.0_R_x86_64-pc-linux-gnu.tar.gz --linux-distro noble
+```
+
+The archive does not identify its Ubuntu release, and local directory names are
+never used to guess it. The resulting label, such as `noble-x86_64`, must match
+the R client's binary package type. This labels the build; it does not verify its
+system-library compatibility.
+
+Explicit target options (`--kind`, `--platform`, `--linux-distro`, `--r-series`)
+must agree with detected metadata. Run `rrepo-server upload --help` for details.
+
+## Publish from CI
+
+An explicit upload accepts **one file per command**. Multiple-file selection is
+available through the interactive form only. In CI, invoke upload once per build
+artifact and provide complete connection settings:
+
+```sh
+export RREPO_STORAGE=azure
+export RREPO_AZURE_STORAGE_ACCOUNT=mystorageaccount
+export RREPO_BUCKET=packages
+
+rrepo-server upload dist/mypackage_1.0.0.tar.gz
+rrepo-server upload dist/mypackage_1.0.0.zip
+rrepo-server upload linux/mypackage_1.0.0_R_x86_64-pc-linux-gnu.tar.gz --linux-distro noble
+```
+
+Use your CI matrix's Ubuntu release for Linux builds, and keep artifacts with
+identical filenames in separate directories. Passing a wildcard that expands to
+multiple files is rejected; use a shell loop if needed. Missing metadata fails
+before publishing, rather than waiting for terminal input.
+
+### Authentication and connection settings
+
+Azure authentication tries managed identity, then Azure CLI. On Azure, give the
+workload a managed identity and storage permissions. Locally, use `az login`.
+To select one explicitly, set `AZURE_TOKEN_CREDENTIALS=AzureCliCredential` or
+`AZURE_TOKEN_CREDENTIALS=ManagedIdentityCredential`. Storage permission failures
+do not cause a switch to another identity.
+
+| Setting | Flag | Environment variable |
 | --- | --- | --- |
-| `--storage azure\|s3` | `RREPO_STORAGE` | Storage provider (required) |
-| `--bucket` | `RREPO_BUCKET` | Existing Azure blob container or S3 bucket (required) |
-| `--endpoint` | `RREPO_ENDPOINT` | Optional service URL override; include the account path for Azurite |
-| `--azure-storage-account` | `RREPO_AZURE_STORAGE_ACCOUNT` | Azure storage account name (required for Azure) |
-| `--azure-ca-cert` | `RREPO_AZURE_CA_CERT` | Optional additional trusted PEM certificate for a custom Azure endpoint |
-| `--s3-force-path-style` | `RREPO_S3_FORCE_PATH_STYLE` | Path-style S3 addressing for an emulator or compatible service |
-| `--storage-concurrency` | `RREPO_STORAGE_CONCURRENCY` | Positive storage concurrency limit; defaults to `8` |
-| `--listen` | `RREPO_LISTEN` | HTTP address, defaults to `127.0.0.1:8080` |
+| Provider | `--storage azure\|s3` | `RREPO_STORAGE` |
+| Blob container or S3 bucket | `--bucket` | `RREPO_BUCKET` |
+| Azure storage account | `--azure-storage-account` | `RREPO_AZURE_STORAGE_ACCOUNT` |
+| Custom service endpoint | `--endpoint` | `RREPO_ENDPOINT` |
+| Concurrency, default 8 | `--storage-concurrency` | `RREPO_STORAGE_CONCURRENCY` |
 
-The concurrency budget is shared by all clones of the configured client, including
-HTTP downloads. A streamed response holds its permit until EOF or cancellation.
-Rebuild and upload also bound whole archive jobs by the same limit, including
-extraction and sidecar publication. A batch upload holds one writer lock and
-refreshes each affected index after all archives succeed. If a job fails, no new
-archive jobs start; active jobs finish before the error is returned, and the lock
-is retained for manual recovery. This is a per-process limit, not a bucket-wide limit;
-writer locking remains separate. It is a runtime option, not saved in connection
-history. Flags follow the command: `rrepo-server rebuild --storage-concurrency 4`.
-`serve`, `upload`, `delete`, and `rebuild` expose this setting; `lock` and
-`unlock` use the default budget. `--listen` belongs only to `serve`.
+Flags go **after the command**. If you provide any connection settings through
+flags or environment variables, provide the full connection: the form will not
+fill in the remaining fields. Noninteractive commands and `serve` always need
+explicit configuration; they do not choose a saved connection.
 
-Recent connections are stored in `connections.toml` in the user config directory,
-using `directories::ProjectDirs::from("org", "rrepo", "rrepo-server")`, matching
-RPX's qualifier and organization:
-
-- macOS: `~/Library/Application Support/org.rrepo.rrepo-server/connections.toml`
-- Linux: `$XDG_CONFIG_HOME/rrepo-server/connections.toml`, or
-  `~/.config/rrepo-server/connections.toml` when unset.
-- Windows: `%APPDATA%\rrepo\rrepo-server\config\connections.toml`.
-
-The file contains up to ten recently successful connections, most recent first:
-
-```toml
-[[connections]]
-storage = "azure"
-bucket = "packages"
-azure-storage-account = "mypackages"
-```
-
-Optional endpoints, additional CA certificate paths, and S3 path-style addressing
-are preserved. Credentials, tokens, and SDK identity selection are not saved.
-Connections are remembered only after bucket access succeeds in an interactive
-command; duplicates move to the front. Saving replaces the file atomically, and
-a history-write failure warns without blocking the storage operation.
-You can edit or remove entries in this TOML file.
-
-With no storage arguments or environment settings, an interactive command offers
-recent connections and **New connection**. Supplying any connection flags or
-environment settings bypasses the connection form and requires complete, valid
-configuration. Clap rejects incomplete argument groups before command dispatch;
-they are never supplemented by prompts or history. Serving and noninteractive commands neither select from history
-nor write it: they require explicit configuration. To retain history in Docker,
-mount the container user's config directory persistently.
-
-CLI arguments and the connection form produce the same complete Azure/S3 settings.
-Required provider fields are present in that type; commands do not revalidate it.
-Saved TOML deserializes directly into that same type, checking endpoints and
-rejecting unknown or provider-inappropriate fields. Account and bucket names use
-plain strings; the SDK and storage service handle their validity when connecting.
-
-Azure tries the SDK's managed identity credential, then its Azure CLI credential.
-On your machine, install Azure CLI and run `az login`; on Azure, enable managed
-identity. The public service endpoint is derived from the storage account unless
-overridden. Entra authentication requires HTTPS. Local integration tests simulate
-the identity endpoint.
-
-Automatic selection probes VM IMDS once with a one-second deadline and no retries;
-configured managed-identity endpoints bypass this discovery step. Both successful
-and unsuccessful discovery results are retained for the process lifetime, and
-concurrent requests share initial selection. Normal token acquisition is not
-limited to one second. Once a credential supplies a token, all clients and token
-refreshes reuse that provider. Authentication failures after selection and storage
-permission errors are reported without switching identities.
-
-Optionally set `AZURE_TOKEN_CREDENTIALS=AzureCliCredential` or
-`AZURE_TOKEN_CREDENTIALS=ManagedIdentityCredential` to use only that SDK credential.
-Values are case-insensitive; empty/unset selects the automatic chain, and unknown
-values are errors. Selection is read once per process. There is no auth CLI flag.
-CLI-only mode skips managed-identity discovery entirely. Azure CLI must be installed
-and authenticated in the same environment as the binary; the Docker images do not
-include it.
-
-```sh
-rrepo-server serve --storage azure --azure-storage-account mypackages --bucket cran
-```
-
-**AWS S3 support is experimental, with best-effort emulator testing.** Azure is
-the primary supported backend. The containerized upload/delete test covers Azure
-only; the existing S3 tests cover reads, rebuilding, and basic writer locking,
-with the conditional-delete limitation described below.
-
-S3 uses the AWS SDK's normal credential and region provider chains, including
-standard environment variables, profiles, and workload credentials. There are
-no duplicate application flags for AWS keys or region.
+S3 uses the AWS SDK's credential and region configuration, including profiles and
+workload credentials:
 
 ```sh
 AWS_PROFILE=development AWS_REGION=eu-central-1 \
-  rrepo-server serve --storage s3 --bucket my-r-packages
+  rrepo-server upload mypackage_1.0.0.tar.gz --storage s3 --bucket my-r-packages
 ```
 
-Configuration and bucket access are checked at startup. Startup does not
-list archives, create buckets, extract descriptions, or rebuild indexes.
-Use `RUST_LOG` to control logging; Ctrl-C or SIGTERM shuts it down gracefully.
-HTTP routes remain read-only and have no HTTP authentication yet. Serving needs
-read access; rebuilding additionally needs list and write access, plus delete
-access to the writer lock object.
+## Make the repository available to R
 
-This replaces the previous Azure-only `--container`, `--account`, and
-`--access-key` options and their environment variables. The endpoint environment
-variable is now `RREPO_ENDPOINT`.
-
-HTTP contribution paths:
-
-| Target | Contribution path | Archive format |
-| --- | --- | --- |
-| Source | `/src/contrib` | `<package>_<version>.tar.gz` |
-| Windows x86_64 | `/bin/windows/contrib/<r-series>` | `<package>_<version>.zip` |
-| macOS | `/bin/macosx/<platform>/contrib/<r-series>` | `<package>_<version>.tgz` |
-| Linux | `/bin/linux/<platform>/contrib/<r-series>` | `<package>_<version>[_R_<triplet>].tar.gz` |
-
-Each contribution path has **separately registered** `/PACKAGES`, `/PACKAGES.gz`,
-and `/<archive>` routes, all supporting GET and HEAD. Archive handlers do not
-interpret index filenames. `/healthz` provides process health. Raw `/blobs`
-listing and download routes are not exposed.
-
-R series are numeric major/minor values such as `4.5` and `4.6`. macOS platform
-labels include `big-sur-arm64`, `big-sur-x86_64`, and `sonoma-arm64`; Linux labels
-include `noble-x86_64` (Ubuntu 24.04); existing labels such as
-`ubuntu-24.04-x86_64` remain valid. Platform path components preserve the caller's
-target choice. Windows and macOS paths follow the published
-[Windows](https://cran.r-project.org/bin/windows/contrib/) and
-[macOS](https://cran.r-project.org/bin/macosx/) CRAN layouts. Linux follows
-[R 4.6's custom binary package types](https://cran.r-project.org/bin/windows/base/NEWS.R-4.6.2.html),
-using a distribution/architecture label and R series. CRAN's Ubuntu APT repository is a different
-protocol; its `noble-cran40` name does not select an R minor series.
-
-For Ubuntu Noble x86_64, set the binary type before starting R (or in `.Renviron`):
+R and renv need an **HTTP repository URL**, not a storage account name. If your
+storage already has an HTTP frontend that serves the stored paths, use that URL.
+Otherwise, start the optional server using the same connection settings:
 
 ```sh
-R_PLATFORM_PKGTYPE=linux.binary.noble-x86_64 R
+rrepo-server serve --storage azure --azure-storage-account mystorageaccount --bucket packages
 ```
 
-Then configure one repository root for both sources and binaries:
+This listens on `http://127.0.0.1:8080`. Use `--listen 0.0.0.0:8080` when the server
+must be reachable outside the host. It serves existing archives and indexes;
+startup does not rebuild them. `/healthz` is available for health checks.
+
+**HTTP serving is read-only and has no built-in authentication or TLS.** For a
+private repository, put it behind an HTTPS frontend with access control. The
+server's storage identity does not authenticate R clients.
+
+Configure the repository root in R, keeping CRAN for dependencies you do not host:
 
 ```r
-options(repos = c(Rrepo = "https://repo.example"), pkgType = "both")
-install.packages("azidentity")
+options(repos = c(
+  Rrepo = "http://127.0.0.1:8080",
+  CRAN = "https://cloud.r-project.org"
+))
+install.packages("mypackage")
+# In a project using renv:
+renv::install("mypackage")
 ```
 
-R uses `/src/contrib` for sources and, on R 4.6, selects
-`/bin/linux/noble-x86_64/contrib/4.6` for binaries. Source and binary indexes stay
-separate; the client chooses a binary or falls back to source. Choose a label
-matching the client's distribution and architecture. R's custom binary build
-label accepts letters, digits, underscores, and hyphens, so use `noble-x86_64`
-rather than a label containing periods such as `ubuntu-24.04-x86_64`.
+Use your deployed HTTPS URL for other machines. You can save the repository
+setting in your project's `.Rprofile`.
 
-Downloads preserve content type, length, and ETag. Write methods return 405.
-Missing indexes return 404; serving never constructs them on demand.
+### Linux binaries with R 4.6+
 
-Storage keys match the public CRAN contribution paths:
+For Ubuntu Noble x86_64, set this in `.Renviron` **before starting R**:
 
 ```text
-src/contrib/<package>_<version>.tar.gz
-src/contrib/<package>_<version>.DESCRIPTION
-src/contrib/PACKAGES
-src/contrib/PACKAGES.gz
-bin/windows/contrib/<r-series>/<package>_<version>.zip
-bin/macosx/<platform>/contrib/<r-series>/<package>_<version>.tgz
-bin/linux/<platform>/contrib/<r-series>/<package>_<version>_R_<triplet>.tar.gz
-.rrepo/write-lock
+R_PLATFORM_PKGTYPE=linux.binary.noble-x86_64
 ```
 
-Each binary contribution directory also contains `PACKAGES`, `PACKAGES.gz`, and
-one `<archive-stem>.DESCRIPTION` sidecar per archive. Sidecar names omit the whole
-`.tar.gz`, `.tgz`, or `.zip` extension and retain Linux's optional `_R_<triplet>`
-suffix. The HTTP server serves archives and indexes only, not sidecars.
-Archive bytes and filenames are preserved. There is no separate hash metadata file.
+Keep the same repository root and enable binary preference with source fallback:
 
-This replaces the previous `packages/` and `indexes/` storage prefixes. Existing
-repositories using those prefixes must relocate or re-upload their archives and
-run `rebuild --full`; the old layout is not read automatically. Versions remain
-in their contribution directory; there is no latest-only filtering or automatic
-move into `Archive/`.
-
-Archives and their paths are authoritative. DESCRIPTION sidecars are exact bytes
-extracted from the archive. Index records are assembled in memory using
-`rrepo-org/r-metadata-rs`'s published DESCRIPTION and PACKAGES crates. The current
-index includes every stored version, ordered deterministically by object key.
-
-Run explicit rebuilding with the same storage environment variables:
-
-```sh
-# Regenerate indexes from existing descriptions; no archive downloads.
-cargo run -p rrepo-server -- rebuild
-
-# Re-extract descriptions with bounded concurrency, repair sidecars, then rebuild indexes.
-cargo run -p rrepo-server -- rebuild --full
+```r
+options(pkgType = "both")
+install.packages("mypackage")
+# Or:
+renv::install("mypackage", type = "both")
 ```
 
-With the compiled binary on your PATH and storage environment variables set:
+On R 4.6, R selects `/bin/linux/noble-x86_64/contrib/4.6` for matching binaries and
+`/src/contrib` for sources. The indexes remain separate. Use a label matching the
+client's Ubuntu release and architecture; Ubuntu Noble x86_64 with renv is covered
+by the end-to-end test. Older R versions can use the source repository.
+
+Windows and macOS use their normal CRAN contribution paths. Source builds may
+require compilers and system libraries on the client; this tool does not build
+packages or install those dependencies for you.
+
+## Delete, rebuild, and recover
+
+| Command | Purpose |
+| --- | --- |
+| `delete mypackage 1.0.0` | Remove that version's source and **all its binaries**, then refresh affected indexes |
+| `delete` | Interactively select package versions to remove |
+| `rebuild` | Regenerate indexes from saved DESCRIPTION files |
+| `rebuild --full` | Re-extract DESCRIPTION files from archives, repair them, and regenerate indexes |
+| `lock` | Inspect the repository's writer lock |
+| `unlock` | Clear the lock after its previous writer has stopped |
+
+Prefix each command with `rrepo-server`. Use `rebuild --full` after copying package
+archives directly into storage. Ordinary uploads and deletes already update
+their affected indexes, so they do not need a separate rebuild.
+
+Archives live at their CRAN paths, alongside derived `<archive-stem>.DESCRIPTION`,
+`PACKAGES`, and `PACKAGES.gz` files. Archives and their paths are authoritative;
+the descriptions and indexes can be rebuilt. Every stored version remains in its
+target index; there is no automatic version retention or move into `Archive/`.
+
+Writers share a cooperative lock and wait for one another. Reads continue during
+writes. Changes are **not transactional**: an interrupted operation can leave
+partial updates and a lock. Stop the previous writer before recovery:
 
 ```sh
-rrepo-server                 # Show help.
-rrepo-server serve           # Start the read-only server.
-rrepo-server rebuild         # Rebuild source and binary indexes from saved descriptions.
-rrepo-server rebuild --full  # Re-extract descriptions and rebuild indexes.
-rrepo-server lock            # Show the current writer lock owner.
-rrepo-server unlock          # Clear the current lock after stopping its writer.
+rrepo-server lock
+rrepo-server unlock
+rrepo-server rebuild --full
 ```
 
-When using flags instead of environment variables, place storage flags after
-the subcommand. Rebuilding requires storage write and lock-delete access; the HTTP server only
-reads. Directly seeded archives need a full rebuild before appearing in indexes.
-Ordinary rebuilding fails if a description is missing or invalid. Orphaned
-sidecars are ignored; an empty repository produces empty indexes.
+Do not unlock a running writer. External tools that modify storage do not honor
+this lock. Rebuilding repairs derived files; it cannot restore a deleted archive.
+Use storage backups or versioning if you need that recovery option.
 
-All descriptions for a target must validate and agree with archive paths before
-that target’s indexes are written. Versions use R's numeric equality, so `1.0` and
-`1.0.0` are equivalent;
-index entries retain the version spelling and filename from the archive path.
-Full rebuilding validates and writes each changed DESCRIPTION individually,
-preserving unchanged sidecars. It does not buffer all repaired descriptions.
-Concurrent target workflows await their own archive batches, then publish their
-indexes. Archive work suspends on one shared semaphore, sized from the configured
-concurrency; the client separately bounds all storage I/O using the same setting.
-A target never holds an archive permit while waiting for its batch or publishing
-indexes. On failure, semaphore closure stops admission, and all admitted archive
-and index work drains before returning, so writes cannot outlive lock release. Completed repairs and
-published targets remain. Targets with incomplete records keep their previous
-indexes; a failed index write can leave a partial update and retains the writer
-lock. Index records are assembled in memory per target, in deterministic inventory
-order.
-Full rebuild lists package and index prefixes concurrently, then groups archive
-metadata once, including existing empty index targets. Targeted refresh also
-overlaps its listings within the storage limit.
+## Docker
 
-Up to the configured number of archives are processed at once (eight by default,
-up to 256 MiB compressed per archive), reading up to 512 MiB of expanded tar data
-per archive, with each DESCRIPTION limited to 1 MiB. Gzip checksums are verified. No package code
-is executed and no archive files are extracted to disk.
+Two images contain the same CLI and support Linux amd64/arm64:
 
-Rebuild, upload, and delete acquire a cooperative writer lock at `.rrepo/write-lock`
-before scanning. Acquisition atomically creates the object only if absent,
-storing a unique UUID for that invocation. Contention waits indefinitely with
-full jitter and exponential backoff (initial ceiling 100 ms, capped at 5 seconds);
-Ctrl-C or SIGTERM cancels the command. Authorization and other non-conflict
-errors are returned after the SDK's own retry policy.
+| Image | Use |
+| --- | --- |
+| `ghcr.io/rrepo-org/rrepo-server:0.1.0` | Minimal, non-root runtime; starts `serve` by default |
+| `ghcr.io/rrepo-org/rrepo-server:0.1.0-ci` | Ubuntu with Bash and apt; run `rrepo-server` explicitly in your job |
 
-Normal completion and validation/read failures release the acquired lock using
-its original ETag. Cancellation, a crash, or a failed publication request can
-leave a lock behind; there is no expiry or automatic takeover. Stop the previous
-writer and ensure it has no outstanding writes, then use `rrepo-server unlock`
-and rerun rebuilding. No writer ID argument is required. Unlock removes the
-inspected lock conditionally so it cannot delete a replacement created in the
-meantime. Running it with no lock is harmless.
+The CI image lets you install your own tools. Neither image includes R, Azure CLI,
+or release tooling. Azure CLI authentication on your host is not automatically
+available inside Docker; use an identity accessible inside the container, or
+install and sign in to Azure CLI in a derived CI image. For local `az login` use,
+the native binary is the simplest option.
 
-HTTP reads never acquire or inspect the writer lock. Pause external mutations
-while running writer commands. Each
-DESCRIPTION or index is a separate publication, with no multi-object transaction.
-The two index formats can temporarily disagree, and interrupted publication
-requires another rebuild after manual lock recovery.
-
-Upload one explicit package archive, or open the interactive multi-file form
-(storage configuration uses the same flags/environment as the server):
+For a deployment with an accessible managed identity, put the storage settings in
+`storage.env` and run:
 
 ```sh
-rrepo-server upload package_1.0.tar.gz
-rrepo-server upload package_1.0.zip
-rrepo-server upload azidentity_1.2.0_R_x86_64-pc-linux-gnu.tar.gz --linux-distro noble
-rrepo-server upload package_1.0.tar.gz --force
-# Select multiple archives, then answer missing target details for each file:
-rrepo-server upload
-
-rrepo-server delete package 1.0
-rrepo-server delete
+docker run --rm --env-file storage.env -p 8080:8080 \
+  ghcr.io/rrepo-org/rrepo-server:0.1.0
 ```
 
-An explicit upload accepts exactly one file. For CI, invoke it once per artifact;
-pass the Linux distro from the build matrix when uploading a Linux binary.
-Files can live anywhere: local parent directories never determine the target.
-Keep separate CI artifact directories when equal filenames would otherwise
-overwrite each other. Upload takes actual package archives, not outer ZIP bundles
-containing them or directories. A wildcard expanding to multiple files is rejected;
-use a shell loop for noninteractive uploads of several files.
-
-Each input is inspected before acquiring the writer lock. DESCRIPTION supplies
-package/version and, when present, the Built R series and platform triplet.
-Windows ZIP and macOS TGZ formats also identify their target families. Known
-Darwin 20/23 triplets map to the existing Big Sur/Sonoma repository labels;
-other macOS labels need an explicit `--platform`. Linux distribution cannot be
-inferred from its triplet: supply `--linux-distro noble`, or answer the distro
-prompt. The archive's architecture is appended to that label, producing a
-repository platform such as `noble-x86_64`. This must match the client's binary
-package type (for example `linux.binary.noble-x86_64`). Linux binaries must
-include their architecture in DESCRIPTION's Built triplet.
-
-Linux uploads support Ubuntu 26.04 LTS (`resolute`), 24.04 LTS (`noble`), and
-22.04 LTS (`jammy`). The native Cliclack select lists them newest first with
-Noble selected by default. There is no custom distro entry. Noninteractive
-uploads still require `--linux-distro` with one of these three values.
-The server does not verify distro or system-library compatibility. Our Linux
-client end-to-end coverage is Ubuntu Noble x86_64.
-
-`--kind source|windows|macos|linux`, `--platform`, `--linux-distro`, and `--r-series`
-require an explicit file and apply only to it. Kind is an enum, R series is typed,
-and platform/distro labels remain strings. Supplied values fill missing information
-but conflicting detected values are errors; R-series compatibility is never
-inferred across series. `--platform` is macOS-only and `--linux-distro` is Linux-only.
-Sources have neither a binary platform nor R series, and Windows has a fixed
-x86_64 platform.
-
-Fully specified commands do not prompt. Bare `upload` requires a terminal and
-opens Cliclack's searchable multiselect with `.tar.gz`, `.tgz`, and `.zip` files
-from the current directory tree, with no depth limit. Build/output
-directories and Git-ignored files are included; hidden directories and directory
-symlinks are not traversed. Paths are sorted, with nothing selected initially:
-type to filter, Space to select, and Enter to continue. There is no manual path
-entry in this form. If no archives are found, run from a directory containing
-archives or supply one explicitly with `upload <file>`. The form then asks explicitly
-whether to allow replacement. Missing metadata is requested
-separately for each file; answers do not carry over to another archive. All files
-are resolved before any publication. An explicit file with missing metadata also
-prompts when stdin and stderr are terminals. Noninteractive commands report
-missing information through miette instead of waiting for input.
-
-Interactive uploads, rebuilds, and deletions use native Cliclack multiprogress. Each archive
-has one line whose status changes as it is processed. Full rebuilds
-show measured download bytes, then switch the same line to a spinner for
-extraction, DESCRIPTION comparison, and optional replacement. Uploads use one
-spinner through extraction, validation, archive upload, and DESCRIPTION saving.
-Each target has one index bar; ordinary rebuilds use that same line while reading
-saved descriptions and publishing indexes. There is no overall progress bar.
-A temporary setup spinner covers connection, lock waiting, and inventory, then
-clears before artifact work begins. Group timers start after input prompts.
-Delete shows each archive and DESCRIPTION removal on one changing line, with
-target index bars. Deletions remain sequential. Commands
-finish their progress groups and close the form on success, error, or cancellation.
-Noninteractive runs retain plain logs; set `RUST_LOG` explicitly when you need
-diagnostic logs in a terminal.
-
-For Docker, mount local archives and use container paths; interactive forms also
-require `docker run -it`.
-
-An existing destination fails with a miette diagnostic unless `--force` was
-supplied or replacement was explicitly enabled in the form. Duplicate destinations
-within one batch are rejected. Only one archive is buffered at a time; upload
-re-reads each local file after preparation and validates its identity again.
-It writes the archive and DESCRIPTION, then regenerates each affected target's
-PACKAGES and PACKAGES.gz once from saved sidecars. Other archives are not
-re-extracted, and other targets' indexes are not rewritten.
-
-Delete takes a package name and version, or offers Cliclack's searchable multiselect
-when invoked without arguments in a terminal. Type to filter, Space to select
-package/version pairs, and Enter to delete the selected versions; nothing is
-selected initially. It removes each selected version's
-source and every binary build across platforms and R series, along with their
-DESCRIPTION sidecars. Other package names and versions are retained. Version
-matching uses the metadata crate's version equality.
-
-The entire selection shares one writer lock. Matching archives are discovered
-while holding that lock. Each affected
-target's indexes are refreshed once, including empty indexes after deleting the
-last package. An absent package version is a successful no-op.
-
-These are direct storage CLI operations; HTTP remains read-only. Batch writes
-are not transactional. A failure once publication begins retains the lock and
-reports that changes may be partial. Stop the writer, clear the lock, and use
-`rebuild --full` to recover derived data before retrying. Rebuild now covers source
-and binary targets, and treats their stored target paths as authoritative.
-
-The Azure CLI image test covers single-file uploads, replacement, deletion, and index
-updates. Interactive terminal prompts remain outside automated coverage. The
-renv test seeds storage directly and exercises full rebuilding, source and binary
-index generation, and package installation through HTTP.
-
-HTTP upload/delete APIs, latest-only indexes, Entra HTTP authentication, automated
-image publishing, and Terraform modules remain future work.
-
-## Docker images
-
-One multistage `Dockerfile` builds the release binary once for both Bake targets:
-
-| Target | Local tag | Purpose |
-| --- | --- | --- |
-| `runtime` | `rrepo-server:dev` | Non-root, shell-free distroless image; binary entrypoint with `serve` as the default command |
-| `ci` | `rrepo-server:dev-ci` | Ubuntu 24.04 with the same binary on PATH, certificates, and runtime libraries; defaults to Bash with no entrypoint |
-
-The CI image retains Ubuntu's default root user so jobs can install their own
-tools. It does not preinstall R, Git, GitHub CLI, or a release toolchain. Invoke
-`rrepo-server` explicitly in CI job commands. The runtime image runs as UID/GID
-65532 and needs read access to any mounted archives or credential files.
-
-Build and load both images for the current builder platform:
+To upload local archives, mount their directory. Interactive selection also needs
+`-it` and a working directory containing those files:
 
 ```sh
-docker buildx bake --load
-# Or build just one:
-docker buildx bake runtime --load
-# Change local tags:
-IMAGE=rrepo-server TAG=preview docker buildx bake --load
-```
-
-Bake does not push images by default. The shared build stage uses BuildKit cache
-mounts for Cargo downloads and compilation; test archives and host credentials
-are excluded from the build context. Builds use the lockfile. Rust's version and
-parallelism can be overridden with Bake, for example
-`--set '*.args.CARGO_BUILD_JOBS=4'`. Additional target platforms can be selected
-with `--set '*.platforms=linux/amd64,linux/arm64'` on a builder supporting them;
-compilation runs inside each target platform, without a separate cross toolchain.
-
-Both images default the server listener to `0.0.0.0:8080`. Storage configuration
-is still explicit. For an Azure deployment with managed identity:
-
-```sh
-docker run --rm -p 8080:8080 \
-  -e RREPO_STORAGE=azure \
-  -e RREPO_BUCKET=packages \
-  -e RREPO_AZURE_STORAGE_ACCOUNT=yourstorageaccount \
-  rrepo-server:dev
-```
-
-The container must have access to its host/platform's managed identity endpoint;
-the image itself does not supply an identity. For S3, use the normal AWS SDK
-credential chain and provide its region and credentials through the runtime
-environment or mounted configuration. Do not put credentials in the image.
-
-Use the same runtime image for maintenance or uploads. This example assumes
-`storage.env` contains the storage settings and any SDK environment configuration:
-
-```sh
-docker run --rm --env-file storage.env \
-  --mount "type=bind,source=$PWD/packages,target=/packages,readonly" \
-  rrepo-server:dev upload /packages/package_1.0.tar.gz
-
-docker run --rm --env-file storage.env rrepo-server:dev delete package 1.0
-
-# Interactive archive picker; paths refer to files inside the container:
 docker run --rm -it --env-file storage.env \
   --mount "type=bind,source=$PWD/packages,target=/packages,readonly" \
-  rrepo-server:dev upload
-
-# The CI image runs arbitrary job commands:
-docker run --rm rrepo-server:dev-ci bash -lc 'rrepo-server --help'
+  --workdir /packages \
+  ghcr.io/rrepo-org/rrepo-server:0.1.0 upload
 ```
 
-On Windows with Docker Desktop, use Linux containers and bind a Windows directory
-to `/packages`; arguments to the binary still use container paths. In PowerShell,
-for example, use `--mount "type=bind,source=C:\packages,target=/packages,readonly"`.
+With Docker Desktop on Windows, use Linux containers and mount your Windows folder
+at `/packages`; paths passed to the CLI are container paths. The runtime runs as
+UID/GID 65532 and needs read access to mounted files.
 
-The workspace uses [cargo-nextest](https://nexte.st/) for unit and integration
-tests. Install it once with `cargo install cargo-nextest --locked` if needed.
+## Help and contributing
 
-Run the workspace checks from the repository root:
+Run `rrepo-server <command> --help` for all command options. Set `RUST_LOG=debug`
+when troubleshooting. Build instructions, tests, and contributor information are
+in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-```sh
-cargo fmt --all --check
-cargo nextest run --workspace --all-targets --locked
-cargo test --workspace --doc --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-```
-
-Documentation tests run separately because Nextest does not run them.
-
-The integration tests require a running Docker daemon. Tests live in
-`tests/integration/`, grouped into reads, binaries, rebuilding, locking, mutations,
-and package managers. Backend modules
-contain their Azure and S3 tests beside shared assertions. The `support/`
-module handles backend provisioning, subprocesses, and fixture bytes. Environment changes
-are confined to child processes; tests do not alter the runner's credentials.
-
-- **Azure:** Testcontainers starts Azurite with HTTPS and OAuth basic mode. The
-  fixture generates a temporary CA/server certificate and serves a dummy token
-  from a local App Service-style identity endpoint. The actual CLI uses the real
-  `ManagedIdentityCredential` to obtain that token. Azurite checks basic token
-  claims, not signatures or RBAC. No Azure account, shared keys, or SAS is needed.
-- **S3:** Testcontainers starts a pinned LocalStack Community `4.5.0` image. The
-  actual CLI loads dummy AWS credentials and region through the normal SDK chain.
-  This is a legacy, account-free fixture image; current LocalStack distribution
-  requirements differ. The fixture checks object operations, not AWS IAM fidelity.
-  This image ignores `If-Match` on deletes, so the S3 stale-release test is
-  explicitly ignored. Azure exercises that protection; S3 still tests lock
-  acquisition, waiting, ordinary release, and manual recovery. Real S3 conditional
-  deletion is not verified by this fixture. See the
-  [LocalStack conditional-delete issue](https://github.com/localstack/localstack/issues/13894).
-
-Testcontainers removes the emulators afterward. Tests check streamed downloads,
-empty/missing files, HEAD requests, rejection of writes, and unavailable raw blob
-routes. The rebuild tests seed four pinned source archives from three
-finccam packages, invoke both rebuild modes, and check restart behavior,
-missing/altered-description recovery, and direct bucket additions/deletions.
-Storage ETags before and after serving verify that startup does not write.
-Locking tests also verify reads continue while a writer holds the lock and
-cancelling a waiter leaves the owner's lock untouched. Full rebuild tests check
-that earlier DESCRIPTION repairs persist if a later archive fails validation,
-while existing indexes remain intact. Full rebuilds also exercise a concurrency
-limit of one; storage tests verify that cloned clients share permits and streamed
-downloads release them on EOF or drop.
-
-The binary tests seed all 17 published archives from the pinned Sentry and
-Azure Identity releases, with explicit per-target indexes. They check exact bytes,
-both index formats, platform/R-series separation, HEAD, write rejection, and
-invalid paths. ISO currencies remains source-only. Fixtures and provenance are
-in `crates/rrepo-server/tests/fixtures/`; the static Rust metadata tables
-and release provenance are in `tests/integration/data.rs` within the server crate.
-
-The renv end-to-end test builds the runtime image and a separate `renv-client`
-Bake target, then uses Testcontainers to run Azurite, the server image, and a
-Posit R 4.6 Ubuntu Noble client. The client pins renv 1.3.1, the current release
-when this test was added, and runs as `linux/amd64` to match the binary fixtures;
-ARM hosts need Docker's amd64 emulation. The first run downloads/builds images;
-subsequent runs reuse BuildKit caches. The test target is excluded from Bake's
-default group and from the two application images.
-
-The test seeds all four source and seventeen binary archives, assigning Linux
-fixtures the R-compatible `noble-x86_64` label, and invokes `rebuild --full` inside
-the server container. With one repository root, it checks that renv installs
-`isocurrencies` from source and prefers the `azidentity` binary, then repeats
-those checks after restoring a lockfile into an empty library. It also downloads
-both source and binary forms of `azidentity` and checks their DESCRIPTION files.
-The binary index explicitly excludes the source-only package. The test does not
-compile `azidentity` from source or run Rig/RPX.
-
-The mutation test automatically builds the Ubuntu CI image through Bake, copies
-the package fixtures into it, and executes the actual `rrepo-server` CLI there.
-It uses Azurite and the same simulated managed identity endpoint as the runtime
-image test; no credentials or storage service need to be supplied by the caller.
-This test is Azure-only. It uploads all 21 source/binary archives individually,
-checks archives, DESCRIPTION sidecars, and both index formats, rejects invalid
-inputs and overwrites, verifies `--force` repairs replaced bytes, and deletes a
-package version across all targets while retaining other versions. It also checks
-empty indexes, absent-version deletion, unchanged unrelated objects, and that
-upload/delete wait for an existing writer lock. The CI image is therefore built
-by the full test suite alongside the runtime and renv client images.
-
-See `crates/r-archive/VENDORED.md` for the upstream revision, license,
-and local changes.
+MIT licensed; see [LICENSE](LICENSE). Vendored archive code retains its
+[upstream license](crates/r-archive/LICENSE).
