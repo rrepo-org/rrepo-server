@@ -49,9 +49,33 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
         ));
     }
     cliclack::intro("Upload packages")?;
+    let mut candidates = Vec::new();
+    discover_archives(Path::new("."), 2, &mut candidates)?;
+    candidates.sort();
     let mut paths = Vec::new();
-    loop {
+    let mut manual = candidates.is_empty();
+    if manual {
+        cliclack::log::info("No archives found in the current directory or two levels below it.")?;
+    } else {
+        cliclack::log::info(
+            "Archives in the current directory and two levels below it.\nType to filter, Space to select, Enter to continue.",
+        )?;
+        let mut picker = cliclack::multiselect("Package archives")
+            .filter_mode()
+            .max_rows(10);
+        for path in candidates {
+            let label = path.display().to_string();
+            picker = picker.item(Some(path), label, "");
+        }
+        let selected = picker
+            .item(None, "Enter another path manually", "Files elsewhere")
+            .interact()?;
+        manual = selected.contains(&None);
+        paths.extend(selected.into_iter().flatten());
+    }
+    while manual {
         let path: String = cliclack::input("Package archive")
+            .placeholder("Path to archive (type to autocomplete)")
             .file_autocomplete()
             .validate(|value: &String| {
                 if Path::new(value).is_file() {
@@ -61,13 +85,13 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
                 }
             })
             .interact()?;
-        paths.push(path.into());
-        if !cliclack::confirm("Add another archive?")
-            .initial_value(false)
-            .interact()?
-        {
-            break;
+        let path = PathBuf::from(path);
+        if !paths.contains(&path) {
+            paths.push(path);
         }
+        manual = cliclack::confirm("Add another archive?")
+            .initial_value(false)
+            .interact()?;
     }
     if !force {
         force = cliclack::confirm("Allow replacing existing artifacts?")
@@ -75,6 +99,31 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
             .interact()?;
     }
     Ok((paths, force))
+}
+
+fn discover_archives(
+    directory: &Path,
+    depth: usize,
+    paths: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if file_type.is_dir() {
+            if depth > 0 && !name.starts_with('.') {
+                discover_archives(&entry.path(), depth - 1, paths)?;
+            }
+        } else if file_type.is_file()
+            && [".tar.gz", ".tgz", ".zip"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        {
+            paths.push(entry.path());
+        }
+    }
+    Ok(())
 }
 
 fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, Error> {
