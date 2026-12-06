@@ -1,7 +1,19 @@
-use crate::support::{Fixture, TestResult};
+use crate::support::{Backend, Fixture, TestResult};
 use reqwest::{Client, Method, StatusCode};
 
-pub async fn run(fixture: &Fixture) -> TestResult {
+#[tokio::test]
+async fn azure() -> TestResult {
+    let fixture = Fixture::start(Backend::Azure).await?;
+    check_reads(&fixture).await
+}
+
+#[tokio::test]
+async fn s3() -> TestResult {
+    let fixture = Fixture::start(Backend::S3).await?;
+    check_reads(&fixture).await
+}
+
+async fn check_reads(fixture: &Fixture) -> TestResult {
     let container = &fixture.storage;
     let payload = vec![42_u8; 2 * 1024 * 1024 + 17];
     seed(container, &payload).await?;

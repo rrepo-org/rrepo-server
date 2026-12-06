@@ -1,4 +1,4 @@
-use crate::support::{Fixture as Repository, TestResult, fixture_bytes};
+use crate::support::{Backend, Fixture as Repository, TestResult, fixture_bytes};
 use r_packages::Packages;
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -102,7 +102,19 @@ impl Repository {
     }
 }
 
-pub async fn run(repo: &Repository) -> TestResult {
+#[tokio::test]
+async fn azure() -> TestResult {
+    let fixture = Repository::start(Backend::Azure).await?;
+    check_rebuild(&fixture).await
+}
+
+#[tokio::test]
+async fn s3() -> TestResult {
+    let fixture = Repository::start(Backend::S3).await?;
+    check_rebuild(&fixture).await
+}
+
+async fn check_rebuild(repo: &Repository) -> TestResult {
     let fixtures: Vec<Fixture> = serde_json::from_str(include_str!("../fixtures/manifest.json"))?;
     for fixture in &fixtures {
         repo.storage

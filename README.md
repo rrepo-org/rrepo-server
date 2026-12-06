@@ -168,9 +168,10 @@ cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locke
 
 Documentation tests run separately because Nextest does not run them.
 
-The integration tests require a running Docker daemon. Shared scenarios live in
-`tests/scenarios/`; `tests/support/` handles backend provisioning, subprocesses,
-and fixture bytes. Each scenario runs against Azure and S3. Environment changes
+The integration tests require a running Docker daemon. Tests live in
+`tests/integration/`, grouped into reads, binaries, and rebuilding. Each module
+contains its Azure and S3 tests beside their shared assertions. The `support/`
+module handles backend provisioning, subprocesses, and fixture bytes. Environment changes
 are confined to child processes; tests do not alter the runner's credentials.
 
 - **Azure:** Testcontainers starts Azurite with HTTPS and OAuth basic mode. The
@@ -185,13 +186,13 @@ are confined to child processes; tests do not alter the runner's credentials.
 
 Testcontainers removes the emulators afterward. Tests check streamed downloads,
 empty/missing files, HEAD requests, rejection of writes, and unavailable raw blob
-routes. The repository scenario seeds four pinned source archives from three
-finccam packages, invokes both rebuild modes, and checks restart behavior,
+routes. The rebuild tests seed four pinned source archives from three
+finccam packages, invoke both rebuild modes, and check restart behavior,
 missing/altered-description recovery, and direct bucket additions/deletions.
 Storage ETags before and after serving verify that startup does not write.
 
-The binary scenario seeds all 17 published archives from the pinned Sentry and
-Azure Identity releases, with explicit per-target indexes. It checks exact bytes,
+The binary tests seed all 17 published archives from the pinned Sentry and
+Azure Identity releases, with explicit per-target indexes. They check exact bytes,
 both index formats, platform/R-series separation, HEAD, write rejection, and
 invalid paths. ISO currencies remains source-only. Fixtures and provenance are
 in `server/crates/rrepo-server/tests/fixtures/`.

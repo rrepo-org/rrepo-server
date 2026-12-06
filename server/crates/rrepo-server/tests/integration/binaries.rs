@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, io::Write};
 
-use crate::support::{Fixture as BackendFixture, TestResult, fixture_bytes};
+use crate::support::{Backend, Fixture as BackendFixture, TestResult, fixture_bytes};
 use flate2::{Compression, write::GzEncoder};
 use r_packages::{PackageRecord, Packages};
 use reqwest::{Client, Method, StatusCode};
@@ -53,7 +53,19 @@ impl Fixture {
     }
 }
 
-pub async fn run(backend: &BackendFixture) -> TestResult {
+#[tokio::test]
+async fn azure() -> TestResult {
+    let fixture = BackendFixture::start(Backend::Azure).await?;
+    check_binaries(&fixture).await
+}
+
+#[tokio::test]
+async fn s3() -> TestResult {
+    let fixture = BackendFixture::start(Backend::S3).await?;
+    check_binaries(&fixture).await
+}
+
+async fn check_binaries(backend: &BackendFixture) -> TestResult {
     let container = &backend.storage;
     let fixtures: Vec<Fixture> =
         serde_json::from_str(include_str!("../fixtures/binary-manifest.json"))?;
