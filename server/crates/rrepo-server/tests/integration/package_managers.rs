@@ -31,7 +31,7 @@ async fn renv_prefers_linux_binaries_and_falls_back_to_source() -> TestResult {
     let fixture = Fixture::start(Backend::Azure).await?;
     for &(file, digest, key, _) in SOURCES {
         fixture
-            .storage
+            .storage_client
             .write(key, fixture_bytes(file, digest)?, "application/gzip")
             .await?;
     }
@@ -48,7 +48,7 @@ async fn renv_prefers_linux_binaries_and_falls_back_to_source() -> TestResult {
             "application/gzip"
         };
         fixture
-            .storage
+            .storage_client
             .write(&key, fixture_bytes(file, digest)?, content_type)
             .await?;
         if key.contains("linux-noble-x86_64/4.6/azidentity/1.2.0/") {
@@ -58,7 +58,7 @@ async fn renv_prefers_linux_binaries_and_falls_back_to_source() -> TestResult {
         }
     }
     assert_eq!(
-        fixture.storage.list_keys("packages/").await?.len(),
+        fixture.storage_client.list_keys("packages/").await?.len(),
         SOURCES.len() + BINARIES.len()
     );
     let network = format!("rrepo-renv-{}", uuid::Uuid::new_v4());

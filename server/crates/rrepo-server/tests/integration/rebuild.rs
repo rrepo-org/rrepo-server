@@ -89,7 +89,7 @@ async fn s3() -> TestResult {
 
 async fn check_rebuild(repo: &Repository) -> TestResult {
     for &(file, sha256, key, _) in SOURCES {
-        repo.storage
+        repo.storage_client
             .write(key, fixture_bytes(file, sha256)?, "application/gzip")
             .await?;
     }
@@ -118,7 +118,7 @@ async fn check_partial_full_rebuild(repo: &Repository) -> TestResult {
     repo.delete(description_key).await?;
     // This sorts after the valid packages: their sidecars must be published before it fails.
     let invalid_key = "packages/source/zzbroken/1.0/zzbroken_1.0.tar.gz";
-    repo.storage
+    repo.storage_client
         .write(invalid_key, b"invalid archive".to_vec(), "application/gzip")
         .await?;
     let output = repo.command().args(["rebuild", "--full"]).output().await?;
@@ -126,7 +126,7 @@ async fn check_partial_full_rebuild(repo: &Repository) -> TestResult {
     assert_eq!(repo.read(description_key).await?, description);
     assert_eq!(repo.read("indexes/source/PACKAGES").await?, index);
     assert!(
-        rrepo_server::repository::lock::owner(&repo.storage)
+        rrepo_server::repository::lock::owner(&repo.storage_client)
             .await?
             .is_none()
     );
@@ -151,7 +151,7 @@ async fn check_repair(repo: &Repository) -> TestResult {
     assert_eq!(index, repo.read("indexes/source/PACKAGES").await?);
     repo.rebuild(true, true).await?;
     assert_eq!(original, repo.read(key).await?);
-    repo.storage
+    repo.storage_client
         .write(key, b"invalid DESCRIPTION".to_vec(), "text/plain")
         .await?;
     repo.rebuild(true, true).await?;
@@ -176,7 +176,7 @@ async fn check_bucket_changes(repo: &Repository) -> TestResult {
     )
     .await?;
     repo.delete(description_key).await?;
-    repo.storage
+    repo.storage_client
         .write(key, fixture_bytes(file, sha256)?, "application/gzip")
         .await?;
     repo.rebuild(false, false).await?;

@@ -15,6 +15,90 @@ use crate::{
 };
 
 #[tokio::test]
+async fn azure_uploads_source_and_binary_archives() -> TestResult {
+    let fixture = Fixture::start(Backend::Azure).await?;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for file in SOURCES
+        .iter()
+        .map(|row| row.0)
+        .chain(BINARIES.iter().map(|row| row.0))
+    {
+        let path = root.join(file);
+        let path = path.to_str().unwrap();
+        let mut args = vec!["upload", path];
+        if file.contains("/linux-") {
+            args.extend(["--linux-distro", "noble"]);
+        }
+        run_local(&fixture, &args).await?;
+    }
+    let indexes = check_uploaded(&fixture).await?;
+    check_indexes(&fixture, &indexes).await?;
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn azure_deletes_selected_package_versions() -> TestResult {
+    let fixture = Fixture::start(Backend::Azure).await?;
+    for &(file, digest, key, _) in SOURCES {
+        fixture
+            .storage_client
+            .write(key, fixture_bytes(file, digest)?, "application/gzip")
+            .await?;
+    }
+    let &(file, digest, _, binary_key, _, prefix) = BINARIES
+        .iter()
+        .find(|row| row.3.contains("/azidentity/1.2.0/"))
+        .unwrap();
+    fixture
+        .storage_client
+        .write(
+            binary_key,
+            fixture_bytes(file, digest)?,
+            "application/octet-stream",
+        )
+        .await?;
+    fixture.rebuild(true, true).await?;
+    let before = fixture.snapshot().await?;
+
+    let selected = vec![
+        ("isocurrencies".into(), "0.1.0".parse()?),
+        ("azidentity".into(), "1.2.0".parse()?),
+    ];
+    assert_eq!(
+        rrepo_server::repository::delete::select(&fixture.storage_client, &selected)
+            .await?
+            .len(),
+        3
+    );
+    for (package, version) in selected {
+        run_local(&fixture, &["delete", &package, version.as_ref()]).await?;
+    }
+
+    let after = fixture.snapshot().await?;
+    for (key, etag) in &before {
+        if key.contains("/isocurrencies/0.1.0/") || key.contains("/azidentity/1.2.0/") {
+            assert!(!after.contains_key(key), "{key} survived deletion");
+        } else if key.starts_with("packages/") {
+            assert_eq!(after.get(key), Some(etag), "{key} should not change");
+        }
+    }
+    let indexes = BTreeMap::from([
+        (
+            "indexes/source".into(),
+            vec![
+                "sentry.sdk_0.1.1.tar.gz".into(),
+                "azidentity_1.1.0.tar.gz".into(),
+            ],
+        ),
+        (prefix.into(), Vec::new()),
+    ]);
+    check_indexes(&fixture, &indexes).await?;
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let build = Command::new("docker")
@@ -38,16 +122,20 @@ async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
         .await?;
 
     check_invalid_inputs(&fixture, &cli).await?;
-    let files: Vec<_> = SOURCES
-        .iter()
-        .map(|row| row.0)
-        .chain(BINARIES.iter().map(|row| row.0))
-        .map(|file| format!("/fixtures/{file}"))
-        .collect();
-    let mut args = vec!["upload"];
-    args.extend(files.iter().map(String::as_str));
-    // Both mutation commands must wait for the existing repository writer.
-    run_after_unlock(&fixture, &cli, &args).await?;
+    // Explicit uploads accept one archive, including in CI matrix jobs.
+    let source = format!("/fixtures/{}", SOURCES[0].0);
+    run_after_unlock(&fixture, &cli, &["upload", &source]).await?;
+    for file in SOURCES.iter().skip(1).map(|row| row.0) {
+        run(&cli, &["upload", &format!("/fixtures/{file}")], true).await?;
+    }
+    for file in BINARIES.iter().map(|row| row.0) {
+        let path = format!("/fixtures/{file}");
+        let mut args = vec!["upload", &path];
+        if file.contains("/linux-") {
+            args.extend(["--linux-distro", "noble"]);
+        }
+        run(&cli, &args, true).await?;
+    }
     let mut indexes = check_uploaded(&fixture).await?;
     check_indexes(&fixture, &indexes).await?;
     check_replacement(&fixture, &cli).await?;
@@ -88,7 +176,7 @@ async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
         }
         // After the second deletion, R 4.6 binary indexes must be empty.
         check_indexes(&fixture, &indexes).await?;
-        assert!(lock::owner(&fixture.storage).await?.is_none());
+        assert!(lock::owner(&fixture.storage_client).await?.is_none());
     }
     let before = fixture.snapshot().await?;
     run(&cli, &["delete", "azidentity", "1.2.0"], true).await?;
@@ -127,7 +215,7 @@ async fn run_after_unlock(
     cli: &ContainerAsync<GenericImage>,
     args: &[&str],
 ) -> TestResult {
-    let held = WriteLock::acquire(&fixture.storage).await?;
+    let held = WriteLock::acquire(&fixture.storage_client).await?;
     let before = fixture.snapshot().await?;
     let mut command = vec!["rrepo-server"];
     command.extend_from_slice(args);
@@ -144,7 +232,7 @@ async fn run_after_unlock(
         fixture.snapshot().await?,
         "waiting command must not publish"
     );
-    held.release(&fixture.storage).await?;
+    held.release(&fixture.storage_client).await?;
     let stdout = timeout(Duration::from_secs(90), output.stdout_to_vec()).await??;
     let stderr = output.stderr_to_vec().await?;
     assert_eq!(
@@ -154,7 +242,7 @@ async fn run_after_unlock(
         String::from_utf8_lossy(&stdout),
         String::from_utf8_lossy(&stderr)
     );
-    assert!(lock::owner(&fixture.storage).await?.is_none());
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
     Ok(())
 }
 
@@ -176,13 +264,24 @@ async fn check_invalid_inputs(fixture: &Fixture, cli: &ContainerAsync<GenericIma
         let error = run(cli, &["upload", &path, flag, value], false).await?;
         assert!(error.contains(flag), "{error}");
     }
+    // Even the old linux-<platform> directory must not supply the distro.
+    let error = run(cli, &["upload", &path], false).await?;
+    assert!(error.contains("linux-distro"), "{error}");
+    for args in [
+        vec!["upload", "--linux-distro", "noble"],
+        vec!["upload", "--platform", "big-sur-arm64"],
+        vec!["upload", "--kind", "source"],
+        vec!["upload", "--r-series", "4.6"],
+    ] {
+        run(cli, &args, false).await?;
+    }
     let source = format!("/fixtures/{}", SOURCES[1].0);
     let error = run(cli, &["upload", &source, &source], false).await?;
-    assert!(error.contains("duplicate"), "{error}");
-    // A valid first input must not be published if a later archive is invalid.
+    assert!(error.contains("unexpected argument"), "{error}");
+    // Extra files are rejected before publishing anything.
     let error = run(cli, &["upload", &source, "/fixtures/README.md"], false).await?;
     assert!(!error.is_empty());
-    assert!(fixture.storage.list_keys("").await?.is_empty());
+    assert!(fixture.storage_client.list_keys("").await?.is_empty());
     Ok(())
 }
 
@@ -202,19 +301,21 @@ async fn check_uploaded(fixture: &Fixture) -> TestResult<BTreeMap<String, Vec<St
             .push(file.into());
     }
     for &(file, digest, description_digest, key, _, prefix) in BINARIES {
-        assert_eq!(fixture.read(key).await?, fixture_bytes(file, digest)?);
+        let key = key.replace("linux-ubuntu-24.04-", "linux-noble-");
+        let prefix = prefix.replace("linux-ubuntu-24.04-", "linux-noble-");
+        assert_eq!(fixture.read(&key).await?, fixture_bytes(file, digest)?);
         let (directory, filename) = key.rsplit_once('/').unwrap();
         assert_eq!(
             fixture.read(&format!("{directory}/DESCRIPTION")).await?,
             fixture_bytes(&format!("{file}.DESCRIPTION"), description_digest)?
         );
         indexes
-            .entry(prefix.into())
+            .entry(prefix)
             .or_insert_with(Vec::new)
             .push(filename.into());
     }
     assert_eq!(
-        fixture.storage.list_keys("packages/").await?.len(),
+        fixture.storage_client.list_keys("packages/").await?.len(),
         2 * (SOURCES.len() + BINARIES.len())
     );
     Ok(indexes)
@@ -247,11 +348,11 @@ async fn check_replacement(fixture: &Fixture, cli: &ContainerAsync<GenericImage>
     let description = fixture.read(description_key).await?;
     // Force must replace the bytes and sidecar, not just report success.
     fixture
-        .storage
+        .storage_client
         .write(key, b"old archive".to_vec(), "application/gzip")
         .await?;
     fixture
-        .storage
+        .storage_client
         .write(description_key, b"old description".to_vec(), "text/plain")
         .await?;
     let before = fixture.snapshot().await?;
@@ -273,6 +374,21 @@ async fn check_replacement(fixture: &Fixture, cli: &ContainerAsync<GenericImage>
             assert_eq!(after.get(object), Some(etag), "{object} should not change");
         }
     }
-    assert!(lock::owner(&fixture.storage).await?.is_none());
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
+    Ok(())
+}
+
+async fn run_local(fixture: &Fixture, args: &[&str]) -> TestResult {
+    let output = timeout(
+        Duration::from_secs(90),
+        fixture.command().args(args).output(),
+    )
+    .await??;
+    assert!(
+        output.status.success(),
+        "{args:?}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(())
 }

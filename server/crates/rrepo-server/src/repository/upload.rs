@@ -1,20 +1,14 @@
-//! Local package inspection and batch uploads.
+//! Local package inspection and upload destination validation.
 
+use super::{Error, invalid, layout::Artifact, metadata, rebuild::MAX_ARCHIVE};
+use crate::storage::StorageClient;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use std::{
     collections::BTreeSet,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
-
-use super::{
-    Error, invalid,
-    layout::Artifact,
-    lock::WriteLock,
-    metadata,
-    rebuild::{self, MAX_ARCHIVE},
-};
-use crate::storage::Storage;
 
 /// Kind of package archive requested for upload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -30,13 +24,14 @@ pub enum ArtifactKind {
 pub struct RequestedTarget {
     pub kind: Option<ArtifactKind>,
     pub platform: Option<String>,
+    pub linux_distro: Option<String>,
     pub r_series: Option<super::RSeries>,
 }
 
 /// One inspected local archive. Archive bytes are read individually during upload.
 pub struct Upload {
-    path: PathBuf,
-    artifact: Artifact,
+    pub path: PathBuf,
+    pub artifact: Artifact,
 }
 
 /// Inspects a local archive and resolves its destination without touching storage.
@@ -67,7 +62,11 @@ fn filename(path: &Path) -> Result<&str, Error> {
     clippy::case_sensitive_file_extension_comparisons,
     reason = "Repository archive names require lowercase extensions"
 )]
-fn read_archive(path: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
+/// Reads one local archive and extracts its DESCRIPTION within size limits.
+///
+/// # Errors
+/// Returns file, archive, or metadata errors.
+pub fn read_archive(path: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
     let file = File::open(path)?;
     let mut bytes = Vec::new();
     file.take(MAX_ARCHIVE + 1).read_to_end(&mut bytes)?;
@@ -100,86 +99,49 @@ fn read_archive(path: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
     Ok((bytes, description))
 }
 
-/// Uploads a mixed batch under one writer lock and refreshes only affected indexes.
+/// Revalidates a prepared upload after rereading the file.
 ///
 /// # Errors
-/// Existing destinations require `force`. A failure after publication begins
-/// retains the lock and reports that the operation may be partially applied.
-pub async fn upload(storage: &Storage, inputs: &[Upload], force: bool) -> Result<usize, Error> {
-    let mut keys = BTreeSet::new();
-    for input in inputs {
-        let key = input.artifact.archive_key();
-        if !keys.insert(key.clone()) {
-            return Err(invalid(&key, "duplicate destination in upload batch"));
-        }
-    }
-    let lock = WriteLock::acquire(storage).await?;
-    if let Err(error) = check_destinations(storage, &keys, force).await {
-        lock.release(storage).await?;
-        return Err(error);
-    }
-    let result = upload_locked(storage, inputs).await;
-    match result {
-        Ok(count) => {
-            lock.release(storage).await?;
-            Ok(count)
-        }
-        Err(error) => Err(Error::Incomplete(Box::new(error))),
-    }
+/// Returns metadata errors if the archive no longer matches the prepared target.
+pub fn validate(input: &Upload, description: &[u8]) -> Result<(), Error> {
+    let record = metadata::parse(description, &input.artifact.archive_key())?;
+    metadata::validate_artifact(&input.artifact, &record)
 }
 
-async fn check_destinations(
-    storage: &Storage,
+/// Rejects existing archives unless replacement is allowed.
+///
+/// # Errors
+/// Returns existing archive or storage errors.
+pub async fn check_destinations(
+    storage_client: &StorageClient,
     keys: &BTreeSet<String>,
     force: bool,
 ) -> Result<(), Error> {
     if force {
         return Ok(());
     }
-    for key in keys {
-        match storage.properties(key).await {
-            Ok(_) => return Err(Error::Exists(key.clone())),
-            Err(error) if error.is_not_found() => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
+    stream::iter(keys)
+        .map(Ok::<_, Error>)
+        .try_for_each(|key| async {
+            match storage_client.properties(key).await {
+                Ok(_) => Err(Error::Exists(key.clone())),
+                Err(error) if error.is_not_found() => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
 }
 
-#[allow(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "Repository object keys and archive extensions are case-sensitive"
-)]
-async fn upload_locked(storage: &Storage, inputs: &[Upload]) -> Result<usize, Error> {
-    let mut targets = BTreeSet::new();
-    for input in inputs {
-        let path = input.path.clone();
-        let (archive, description) =
-            tokio::task::spawn_blocking(move || read_archive(&path)).await??;
-        // Recheck identity in case a local file changed since interactive preparation.
+/// Collects destination keys, rejecting duplicate archives in a batch.
+///
+/// # Errors
+/// Returns an error when two inputs have the same destination.
+pub fn destinations(inputs: &[Upload]) -> Result<BTreeSet<String>, Error> {
+    inputs.iter().try_fold(BTreeSet::new(), |mut keys, input| {
         let key = input.artifact.archive_key();
-        let record = metadata::parse(&description, &key)?;
-        metadata::validate_artifact(&input.artifact, &record)?;
-        let content_type = if key.ends_with(".zip") {
-            "application/zip"
-        } else {
-            "application/gzip"
-        };
-        storage
-            .write(&key, archive, content_type)
-            .await
-            .map_err(Error::Publish)?;
-        storage
-            .write(
-                &input.artifact.description_key(),
-                description,
-                "text/plain; charset=utf-8",
-            )
-            .await
-            .map_err(Error::Publish)?;
-        targets.insert(input.artifact.target.clone());
-        tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
-    }
-    rebuild::refresh(storage, &targets, false).await?;
-    Ok(inputs.len())
+        if !keys.insert(key.clone()) {
+            return Err(invalid(&key, "duplicate destination in upload batch"));
+        }
+        Ok(keys)
+    })
 }

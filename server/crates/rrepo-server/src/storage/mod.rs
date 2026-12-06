@@ -1,9 +1,12 @@
 //! Bucket operations shared by HTTP serving and repository reconstruction.
 
 mod azure;
+mod credential;
 mod s3;
 
-use std::{pin::Pin, sync::Arc};
+use std::{num::NonZeroUsize, pin::Pin, sync::Arc};
+
+use tokio::sync::Semaphore;
 
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt};
@@ -11,9 +14,17 @@ use futures_util::{Stream, TryStreamExt};
 pub use azure::azure_client;
 pub use s3::s3_client;
 
-/// A configured backend, bound to one bucket or blob container.
+/// A configured storage client, bound to one bucket or blob container.
 #[derive(Clone)]
-pub enum Storage {
+pub struct StorageClient {
+    backend: Backend,
+    concurrency: NonZeroUsize,
+    permits: Arc<Semaphore>,
+}
+
+/// Provider-specific SDK client and bucket.
+#[derive(Clone)]
+pub enum Backend {
     /// Azure Blob Storage.
     Azure(Arc<azure_storage_blob::BlobContainerClient>),
     /// Amazon S3 or an S3-compatible endpoint.
@@ -61,15 +72,35 @@ impl Error {
     }
 }
 
-impl Storage {
+impl StorageClient {
+    /// Binds a backend to a concurrency budget shared by every clone.
+    ///
+    /// # Panics
+    /// Panics if concurrency exceeds Tokio's semaphore capacity.
+    #[must_use]
+    pub fn new(backend: Backend, concurrency: NonZeroUsize) -> Self {
+        Self {
+            backend,
+            concurrency,
+            permits: Arc::new(Semaphore::new(concurrency.get())),
+        }
+    }
+
+    /// Maximum simultaneous storage operations and rebuild archive jobs.
+    #[must_use]
+    pub fn concurrency(&self) -> usize {
+        self.concurrency.get()
+    }
+
     /// Deletes an object; an already absent object is a successful no-op.
     ///
     /// # Errors
     /// Returns storage errors other than a missing object.
     pub async fn delete(&self, key: &str) -> Result<(), Error> {
-        let result = match self {
-            Self::Azure(client) => azure::delete(client, key).await,
-            Self::S3 { client, bucket } => s3::delete(client, bucket, key).await,
+        let _permit = self.permits.acquire().await.map_err(Error::new)?;
+        let result = match &self.backend {
+            Backend::Azure(client) => azure::delete(client, key).await,
+            Backend::S3 { client, bucket } => s3::delete(client, bucket, key).await,
         };
         match result {
             Err(error) if error.is_not_found() => Ok(()),
@@ -82,9 +113,12 @@ impl Storage {
     /// # Errors
     /// Returns a conflict if occupied, or the backend's write failure.
     pub async fn create_if_absent(&self, key: &str, bytes: Vec<u8>) -> Result<String, Error> {
-        match self {
-            Self::Azure(client) => azure::create_if_absent(client, key, bytes).await,
-            Self::S3 { client, bucket } => s3::create_if_absent(client, bucket, key, bytes).await,
+        let _permit = self.permits.acquire().await.map_err(Error::new)?;
+        match &self.backend {
+            Backend::Azure(client) => azure::create_if_absent(client, key, bytes).await,
+            Backend::S3 { client, bucket } => {
+                s3::create_if_absent(client, bucket, key, bytes).await
+            }
         }
     }
 
@@ -93,9 +127,12 @@ impl Storage {
     /// # Errors
     /// Returns a conflict if the object changed, or the backend's delete failure.
     pub async fn delete_if_matches(&self, key: &str, etag: &str) -> Result<(), Error> {
-        match self {
-            Self::Azure(client) => azure::delete_if_matches(client, key, etag).await,
-            Self::S3 { client, bucket } => s3::delete_if_matches(client, bucket, key, etag).await,
+        let _permit = self.permits.acquire().await.map_err(Error::new)?;
+        match &self.backend {
+            Backend::Azure(client) => azure::delete_if_matches(client, key, etag).await,
+            Backend::S3 { client, bucket } => {
+                s3::delete_if_matches(client, bucket, key, etag).await
+            }
         }
     }
 
@@ -104,9 +141,10 @@ impl Storage {
     /// # Errors
     /// Returns the backend's connection or authorization error.
     pub async fn check_access(&self) -> Result<(), Error> {
-        match self {
-            Self::Azure(client) => azure::check_access(client).await,
-            Self::S3 { client, bucket } => s3::check_access(client, bucket).await,
+        let _permit = self.permits.acquire().await.map_err(Error::new)?;
+        match &self.backend {
+            Backend::Azure(client) => azure::check_access(client).await,
+            Backend::S3 { client, bucket } => s3::check_access(client, bucket).await,
         }
     }
 
@@ -115,9 +153,10 @@ impl Storage {
     /// # Errors
     /// Returns storage or response decoding failures.
     pub async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, Error> {
-        match self {
-            Self::Azure(client) => azure::list_keys(client, prefix).await,
-            Self::S3 { client, bucket } => s3::list_keys(client, bucket, prefix).await,
+        let _permit = self.permits.acquire().await.map_err(Error::new)?;
+        match &self.backend {
+            Backend::Azure(client) => azure::list_keys(client, prefix).await,
+            Backend::S3 { client, bucket } => s3::list_keys(client, bucket, prefix).await,
         }
     }
 
@@ -126,18 +165,34 @@ impl Storage {
     /// # Errors
     /// Returns storage failures or missing required response headers.
     pub async fn properties(&self, key: &str) -> Result<Properties, Error> {
-        match self {
-            Self::Azure(client) => azure::properties(client, key).await,
-            Self::S3 { client, bucket } => s3::properties(client, bucket, key).await,
+        let _permit = self.permits.acquire().await.map_err(Error::new)?;
+        match &self.backend {
+            Backend::Azure(client) => azure::properties(client, key).await,
+            Backend::S3 { client, bucket } => s3::properties(client, bucket, key).await,
         }
     }
 
     pub(crate) async fn download(&self, key: &str, etag: String) -> Result<Download, Error> {
-        // Every download is pinned to the version observed by HEAD.
-        match self {
-            Self::Azure(client) => azure::download(client, key, etag).await,
-            Self::S3 { client, bucket } => s3::download(client, bucket, key, etag).await,
-        }
+        // Keep the permit until the body reaches EOF or is dropped.
+        let permit = self
+            .permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(Error::new)?;
+        let stream = match &self.backend {
+            Backend::Azure(client) => azure::download(client, key, etag).await?,
+            Backend::S3 { client, bucket } => s3::download(client, bucket, key, etag).await?,
+        };
+        Ok(Box::pin(futures_util::stream::try_unfold(
+            (stream, permit),
+            |(mut stream, permit)| async move {
+                stream
+                    .try_next()
+                    .await
+                    .map(|item| item.map(|bytes| (bytes, (stream, permit))))
+            },
+        )))
     }
 
     /// Reads an object into memory with a size bound.
@@ -145,11 +200,27 @@ impl Storage {
     /// # Errors
     /// Returns storage errors or rejects objects exceeding the limit.
     pub async fn read_bounded(&self, key: &str, limit: u64) -> Result<Vec<u8>, ReadError> {
+        self.read_bounded_with_progress(key, limit, None).await
+    }
+
+    /// Reads a bounded object, reporting bytes received and the total size.
+    ///
+    /// # Errors
+    /// Returns storage errors or rejects objects exceeding the limit.
+    pub async fn read_bounded_with_progress(
+        &self,
+        key: &str,
+        limit: u64,
+        progress: Option<&dyn Fn(u64, u64)>,
+    ) -> Result<Vec<u8>, ReadError> {
         let properties = self.properties(key).await?;
         if properties.content_length > limit {
             return Err(ReadError::TooLarge {
                 key: key.to_owned(),
             });
+        }
+        if let Some(progress) = progress {
+            progress(0, properties.content_length);
         }
         let mut bytes = Vec::new();
         if properties.content_length == 0 {
@@ -163,6 +234,9 @@ impl Storage {
                 });
             }
             bytes.extend_from_slice(&part);
+            if let Some(progress) = progress {
+                progress(bytes.len() as u64, properties.content_length);
+            }
         }
         Ok(bytes)
     }
@@ -172,9 +246,10 @@ impl Storage {
     /// # Errors
     /// Returns the backend's write failure.
     pub async fn write(&self, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), Error> {
-        match self {
-            Self::Azure(client) => azure::write(client, key, bytes, content_type).await,
-            Self::S3 { client, bucket } => {
+        let _permit = self.permits.acquire().await.map_err(Error::new)?;
+        match &self.backend {
+            Backend::Azure(client) => azure::write(client, key, bytes, content_type).await,
+            Backend::S3 { client, bucket } => {
                 s3::write(client, bucket, key, bytes, content_type).await
             }
         }

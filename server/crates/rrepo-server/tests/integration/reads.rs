@@ -14,9 +14,9 @@ async fn s3() -> TestResult {
 }
 
 async fn check_reads(fixture: &Fixture) -> TestResult {
-    let container = &fixture.storage;
+    let storage_client = &fixture.storage_client;
     let payload = vec![42_u8; 2 * 1024 * 1024 + 17];
-    seed(container, &payload).await?;
+    seed(storage_client, &payload).await?;
 
     let server = fixture.serve().await?;
     let http = &server.http;
@@ -37,7 +37,7 @@ async fn check_reads(fixture: &Fixture) -> TestResult {
         payload
     );
     assert_eq!(
-        container
+        storage_client
             .properties("packages/source/empty/1.0/empty_1.0.tar.gz")
             .await?
             .content_length,
@@ -47,7 +47,7 @@ async fn check_reads(fixture: &Fixture) -> TestResult {
     Ok(())
 }
 
-async fn seed(container: &rrepo_server::storage::Storage, payload: &[u8]) -> TestResult {
+async fn seed(storage_client: &rrepo_server::storage::StorageClient, payload: &[u8]) -> TestResult {
     for (name, body) in [
         (
             "indexes/source/PACKAGES",
@@ -60,7 +60,7 @@ async fn seed(container: &rrepo_server::storage::Storage, payload: &[u8]) -> Tes
         ("packages/source/empty/1.0/empty_1.0.tar.gz", Vec::new()),
         ("names/space and % sign.txt", b"special key".to_vec()),
     ] {
-        container
+        storage_client
             .write(name, body, "application/octet-stream")
             .await?;
     }

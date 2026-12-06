@@ -1,7 +1,6 @@
-use std::{path::Path, sync::Arc};
+use std::{num::NonZeroUsize, path::Path, sync::Arc};
 
 use azure_core::http::{ClientOptions, Transport};
-use azure_identity::ManagedIdentityCredential;
 use azure_storage_blob::{
     BlobContainerClient, BlobContainerClientOptions,
     models::{
@@ -12,9 +11,9 @@ use azure_storage_blob::{
 use futures_util::TryStreamExt;
 use url::Url;
 
-use super::{Download, Error, Properties, Storage};
+use super::{Backend, Download, Error, Properties, StorageClient};
 
-/// Connects to a blob container using managed identity.
+/// Connects using process-wide managed identity / Azure CLI authentication.
 /// The endpoint is the storage service URL, including Azurite's account path.
 ///
 /// # Errors
@@ -23,13 +22,14 @@ pub fn azure_client(
     mut endpoint: Url,
     bucket: &str,
     ca_cert: Option<&Path>,
-) -> Result<Storage, Error> {
+    concurrency: NonZeroUsize,
+) -> Result<StorageClient, Error> {
     endpoint
         .path_segments_mut()
         .map_err(|()| Error::new("invalid Azure endpoint"))?
         .pop_if_empty()
         .push(bucket);
-    let credential = ManagedIdentityCredential::new(None)?;
+    let credential = super::credential::credential()?;
     let options = if let Some(path) = ca_cert {
         let pem = std::fs::read(path).map_err(Error::new)?;
         let certificate = reqwest::Certificate::from_pem(&pem).map_err(Error::new)?;
@@ -54,11 +54,14 @@ pub fn azure_client(
     } else {
         None
     };
-    Ok(Storage::Azure(Arc::new(BlobContainerClient::new(
-        endpoint,
-        Some(credential),
-        options,
-    )?)))
+    Ok(StorageClient::new(
+        Backend::Azure(Arc::new(BlobContainerClient::new(
+            endpoint,
+            Some(credential),
+            options,
+        )?)),
+        concurrency,
+    ))
 }
 
 impl From<azure_core::Error> for Error {

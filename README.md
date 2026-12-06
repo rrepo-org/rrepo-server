@@ -8,26 +8,41 @@ The Rust workspace lives in `server/`. It currently contains:
 - `rrepo-server`: an Axum server for source and binary repositories, with explicit index rebuilding and local batch upload/delete commands.
 
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
-owns startup and command dispatch. `http/archive.rs` declares source and binary
+owns argument parsing, logging setup, dispatch, and error reporting. Each handler
+in `commands/` owns its connection prompts, form lifecycle, and progress cleanup.
+Commands own writer locks, scheduling, and native Cliclack progress alongside each
+operation; repository and storage functions do not depend on terminal widgets.
+`connection.rs` holds complete Azure/S3 repository settings, the shared connection
+form, and private TOML history handling. Saved settings deserialize independently
+of Clap arguments. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
-and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
-and `s3.rs`. Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
-handles writer coordination. `repository/upload.rs` and `repository/delete.rs`
-implement mutations; the top-level `upload.rs` and `delete.rs` collect CLI input.
+and HTTP errors. `storage/` provides `StorageClient`, wrapping an Azure/S3 backend and a shared semaphore,
+with SDK-specific I/O in `azure.rs` and `s3.rs`. Settings are named
+`repository_config`; configured backend clients are named `storage_client`.
+Within `repository/`, `rebuild.rs` provides inventory and description operations,
+and `lock.rs` provides the writer lock. `repository/upload.rs` inspects archives
+and checks destinations; `repository/delete.rs` selects matching artifacts.
+The corresponding command modules own the workflows; upload and delete share
+the index-refresh workflow in `commands/rebuild.rs`.
 `metadata.rs` interprets binary target metadata. Object-key rules live in `layout.rs`, with metadata
-validation and index assembly in `index.rs`. `lib.rs` declares modules and exports
-the public API.
+validation and index assembly in `index.rs`. `lib.rs` exports the reusable HTTP,
+repository, and storage API; CLI modules belong only to the binary.
 
 Start the server with one command after setting the storage environment variables:
 
 ```sh
-cargo run --manifest-path server/Cargo.toml -p rrepo-server
+cargo run --manifest-path server/Cargo.toml -p rrepo-server -- serve
 ```
 
-The compiled `rrepo-server` binary accepts the same configuration. No config file
-or subcommand is required. Select a provider and an existing bucket; credentials
-come from that provider's SDK.
+Clap requires a subcommand and handles missing-command help itself (exit code 2).
+Use `rrepo-server --help` for help with a successful exit, or `rrepo-server serve`
+to start the server; incomplete configuration still reports the missing fields.
+
+The compiled `rrepo-server` binary accepts the same configuration. Serving needs
+explicit storage configuration through flags or environment variables. Interactive
+commands such as `rrepo-server upload` and `rrepo-server delete` can instead select
+a recent connection or prompt for a new one. Credentials come from the provider's SDK.
 
 | Flag | Environment variable | Purpose |
 | --- | --- | --- |
@@ -37,15 +52,84 @@ come from that provider's SDK.
 | `--azure-storage-account` | `RREPO_AZURE_STORAGE_ACCOUNT` | Azure storage account name (required for Azure) |
 | `--azure-ca-cert` | `RREPO_AZURE_CA_CERT` | Optional additional trusted PEM certificate for a custom Azure endpoint |
 | `--s3-force-path-style` | `RREPO_S3_FORCE_PATH_STYLE` | Path-style S3 addressing for an emulator or compatible service |
+| `--storage-concurrency` | `RREPO_STORAGE_CONCURRENCY` | Positive storage concurrency limit; defaults to `8` |
 | `--listen` | `RREPO_LISTEN` | HTTP address, defaults to `127.0.0.1:8080` |
 
-Azure uses `azure_identity` 1.0's `ManagedIdentityCredential` directly. Run it
-on an Azure host with managed identity enabled. The public Azure service endpoint
-is derived from the storage account unless overridden. Entra authentication
-requires HTTPS. Local integration tests simulate the identity endpoint.
+The concurrency budget is shared by all clones of the configured client, including
+HTTP downloads. A streamed response holds its permit until EOF or cancellation.
+Rebuild and upload also bound whole archive jobs by the same limit, including
+extraction and sidecar publication. A batch upload holds one writer lock and
+refreshes each affected index after all archives succeed. If a job fails, no new
+archive jobs start; active jobs finish before the error is returned, and the lock
+is retained for manual recovery. This is a per-process limit, not a bucket-wide limit;
+writer locking remains separate. It is a runtime option, not saved in connection
+history. Flags follow the command: `rrepo-server rebuild --storage-concurrency 4`.
+`serve`, `upload`, `delete`, and `rebuild` expose this setting; `lock` and
+`unlock` use the default budget. `--listen` belongs only to `serve`.
+
+Recent connections are stored in `connections.toml` in the user config directory,
+using `directories::ProjectDirs::from("org", "rrepo", "rrepo-server")`, matching
+RPX's qualifier and organization:
+
+- macOS: `~/Library/Application Support/org.rrepo.rrepo-server/connections.toml`
+- Linux: `$XDG_CONFIG_HOME/rrepo-server/connections.toml`, or
+  `~/.config/rrepo-server/connections.toml` when unset.
+- Windows: `%APPDATA%\rrepo\rrepo-server\config\connections.toml`.
+
+The file contains up to ten recently successful connections, most recent first:
+
+```toml
+[[connections]]
+storage = "azure"
+bucket = "packages"
+azure-storage-account = "mypackages"
+```
+
+Optional endpoints, additional CA certificate paths, and S3 path-style addressing
+are preserved. Credentials, tokens, and SDK identity selection are not saved.
+Connections are remembered only after bucket access succeeds in an interactive
+command; duplicates move to the front. Saving replaces the file atomically, and
+a history-write failure warns without blocking the storage operation.
+You can edit or remove entries in this TOML file.
+
+With no storage arguments or environment settings, an interactive command offers
+recent connections and **New connection**. Supplying any connection flags or
+environment settings bypasses the connection form and requires complete, valid
+configuration. Clap rejects incomplete argument groups before command dispatch;
+they are never supplemented by prompts or history. Serving and noninteractive commands neither select from history
+nor write it: they require explicit configuration. To retain history in Docker,
+mount the container user's config directory persistently.
+
+CLI arguments and the connection form produce the same complete Azure/S3 settings.
+Required provider fields are present in that type; commands do not revalidate it.
+Saved TOML deserializes directly into that same type, checking endpoints and
+rejecting unknown or provider-inappropriate fields. Account and bucket names use
+plain strings; the SDK and storage service handle their validity when connecting.
+
+Azure tries the SDK's managed identity credential, then its Azure CLI credential.
+On your machine, install Azure CLI and run `az login`; on Azure, enable managed
+identity. The public service endpoint is derived from the storage account unless
+overridden. Entra authentication requires HTTPS. Local integration tests simulate
+the identity endpoint.
+
+Automatic selection probes VM IMDS once with a one-second deadline and no retries;
+configured managed-identity endpoints bypass this discovery step. Both successful
+and unsuccessful discovery results are retained for the process lifetime, and
+concurrent requests share initial selection. Normal token acquisition is not
+limited to one second. Once a credential supplies a token, all clients and token
+refreshes reuse that provider. Authentication failures after selection and storage
+permission errors are reported without switching identities.
+
+Optionally set `AZURE_TOKEN_CREDENTIALS=AzureCliCredential` or
+`AZURE_TOKEN_CREDENTIALS=ManagedIdentityCredential` to use only that SDK credential.
+Values are case-insensitive; empty/unset selects the automatic chain, and unknown
+values are errors. Selection is read once per process. There is no auth CLI flag.
+CLI-only mode skips managed-identity discovery entirely. Azure CLI must be installed
+and authenticated in the same environment as the binary; the Docker images do not
+include it.
 
 ```sh
-rrepo-server --storage azure --azure-storage-account mypackages --bucket cran
+rrepo-server serve --storage azure --azure-storage-account mypackages --bucket cran
 ```
 
 **AWS S3 support is experimental, with best-effort emulator testing.** Azure is
@@ -59,7 +143,7 @@ no duplicate application flags for AWS keys or region.
 
 ```sh
 AWS_PROFILE=development AWS_REGION=eu-central-1 \
-  rrepo-server --storage s3 --bucket my-r-packages
+  rrepo-server serve --storage s3 --bucket my-r-packages
 ```
 
 Configuration and bucket access are checked at startup. Startup does not
@@ -149,36 +233,50 @@ Run explicit rebuilding with the same storage environment variables:
 # Regenerate indexes from existing descriptions; no archive downloads.
 cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild
 
-# Sequentially re-extract all descriptions, repair sidecars, then rebuild indexes.
+# Re-extract descriptions with bounded concurrency, repair sidecars, then rebuild indexes.
 cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild --full
 ```
 
 With the compiled binary on your PATH and storage environment variables set:
 
 ```sh
-rrepo-server                 # Start the read-only server.
+rrepo-server                 # Show help.
+rrepo-server serve           # Start the read-only server.
 rrepo-server rebuild         # Rebuild source and binary indexes from saved descriptions.
 rrepo-server rebuild --full  # Re-extract descriptions and rebuild indexes.
 rrepo-server lock            # Show the current writer lock owner.
 rrepo-server unlock          # Clear the current lock after stopping its writer.
 ```
 
-When using flags instead of environment variables, place storage flags before
+When using flags instead of environment variables, place storage flags after
 the subcommand. Rebuilding requires storage write and lock-delete access; the HTTP server only
 reads. Directly seeded archives need a full rebuild before appearing in indexes.
 Ordinary rebuilding fails if a description is missing or invalid. Orphaned
 sidecars are ignored; an empty repository produces empty indexes.
 
-All descriptions must validate and agree with archive paths before indexes are
-written. Versions use R's numeric equality, so `1.0` and `1.0.0` are equivalent;
+All descriptions for a target must validate and agree with archive paths before
+that target’s indexes are written. Versions use R's numeric equality, so `1.0` and
+`1.0.0` are equivalent;
 index entries retain the version spelling and filename from the archive path.
 Full rebuilding validates and writes each changed DESCRIPTION individually,
 preserving unchanged sidecars. It does not buffer all repaired descriptions.
-If a later archive fails validation, earlier sidecar repairs remain, but the
-previous indexes are retained. Index records are still assembled in memory.
-It downloads one archive
-at a time (up to 256 MiB compressed), reads up to 512 MiB of expanded tar data,
-and limits each DESCRIPTION to 1 MiB. Gzip checksums are verified. No package code
+Concurrent target workflows await their own archive batches, then publish their
+indexes. Archive work suspends on one shared semaphore, sized from the configured
+concurrency; the client separately bounds all storage I/O using the same setting.
+A target never holds an archive permit while waiting for its batch or publishing
+indexes. On failure, semaphore closure stops admission, and all admitted archive
+and index work drains before returning, so writes cannot outlive lock release. Completed repairs and
+published targets remain. Targets with incomplete records keep their previous
+indexes; a failed index write can leave a partial update and retains the writer
+lock. Index records are assembled in memory per target, in deterministic inventory
+order.
+Full rebuild lists package and index prefixes concurrently, then groups archive
+metadata once, including existing empty index targets. Targeted refresh also
+overlaps its listings within the storage limit.
+
+Up to the configured number of archives are processed at once (eight by default,
+up to 256 MiB compressed per archive), reading up to 512 MiB of expanded tar data
+per archive, with each DESCRIPTION limited to 1 MiB. Gzip checksums are verified. No package code
 is executed and no archive files are extracted to disk.
 
 Rebuild, upload, and delete acquire a cooperative writer lock at `.rrepo/write-lock`
@@ -202,51 +300,84 @@ DESCRIPTION or index is a separate publication, with no multi-object transaction
 The two index formats can temporarily disagree, and interrupted publication
 requires another rebuild after manual lock recovery.
 
-Upload source and binary packages together (storage configuration uses the same
-flags/environment as the server):
+Upload one explicit package archive, or open the interactive multi-file form
+(storage configuration uses the same flags/environment as the server):
 
 ```sh
-rrepo-server upload package_1.0.tar.gz package_1.0.zip
-# For mixed batches, keep Linux archives under linux-<platform> directories:
-rrepo-server upload release/azidentity_*.tar.gz binaries/*/*
-# For a Linux-only batch, supply the platform explicitly:
-rrepo-server upload binaries/linux/* --platform noble-x86_64
+rrepo-server upload package_1.0.tar.gz
+rrepo-server upload package_1.0.zip
+rrepo-server upload azidentity_1.2.0_R_x86_64-pc-linux-gnu.tar.gz --linux-distro noble
 rrepo-server upload package_1.0.tar.gz --force
+# Select multiple archives, then answer missing target details for each file:
 rrepo-server upload
 
 rrepo-server delete package 1.0
 rrepo-server delete
 ```
 
-Upload takes actual package archives, not outer ZIP bundles containing them.
-Keep separate CI artifact directories so equal filenames for different targets
-are not overwritten before upload. Shell wildcards are expanded by the caller;
-the command accepts a list of files, not a recursive directory scan.
+An explicit upload accepts exactly one file. For CI, invoke it once per artifact;
+pass the Linux distro from the build matrix when uploading a Linux binary.
+Files can live anywhere: local parent directories never determine the target.
+Keep separate CI artifact directories when equal filenames would otherwise
+overwrite each other. Upload takes actual package archives, not outer ZIP bundles
+containing them or directories. A wildcard expanding to multiple files is rejected;
+use a shell loop for noninteractive uploads of several files.
 
 Each input is inspected before acquiring the writer lock. DESCRIPTION supplies
 package/version and, when present, the Built R series and platform triplet.
 Windows ZIP and macOS TGZ formats also identify their target families. Known
 Darwin 20/23 triplets map to the existing Big Sur/Sonoma repository labels;
-other macOS labels need an explicit platform. Linux distribution cannot be inferred from its
-triplet: pass `--platform`, or preserve a `linux-<platform>` parent directory.
-There is no GitHub-specific artifact-directory parser.
+other macOS labels need an explicit `--platform`. Linux distribution cannot be
+inferred from its triplet: supply `--linux-distro noble`, or answer the distro
+prompt. The archive's architecture is appended to that label, producing a
+repository platform such as `noble-x86_64`. This must match the client's binary
+package type (for example `linux.binary.noble-x86_64`). Linux binaries must
+include their architecture in DESCRIPTION's Built triplet.
 
-`--kind source|windows|macos|linux`, `--platform`, and `--r-series` are optional
-requested target values, resolved once into a definitive target during preparation.
-Kind is an enum, R series is typed, and platform labels remain strings. Supplied
-values fill missing information but conflicting detected values are errors;
-R-series compatibility is never inferred across series. `--kind` constrains every
-file, `--r-series` constrains binaries, and `--platform` constrains macOS/Linux
-packages. Sources have neither a binary platform nor R series, and Windows has a
-fixed x86_64 platform.
+Linux uploads support Ubuntu 26.04 LTS (`resolute`), 24.04 LTS (`noble`), and
+22.04 LTS (`jammy`). The native Cliclack select lists them newest first with
+Noble selected by default. There is no custom distro entry. Noninteractive
+uploads still require `--linux-distro` with one of these three values.
+The server does not verify distro or system-library compatibility. Our Linux
+client end-to-end coverage is Ubuntu Noble x86_64.
 
-For mixed macOS/Linux uploads, use `linux-noble-x86_64` parent directories for
-Linux archives instead of applying a Linux `--platform` to the macOS files too.
-For mixed R-series uploads, omit `--r-series` and use each archive's metadata.
-Fully specified commands do not prompt. With no upload files, Cliclack offers a path
-prompt with filesystem completion and an explicit replacement choice. Missing
-metadata prompts only when stdin and stderr are terminals. Noninteractive
-commands report missing information through miette instead of waiting for input.
+`--kind source|windows|macos|linux`, `--platform`, `--linux-distro`, and `--r-series`
+require an explicit file and apply only to it. Kind is an enum, R series is typed,
+and platform/distro labels remain strings. Supplied values fill missing information
+but conflicting detected values are errors; R-series compatibility is never
+inferred across series. `--platform` is macOS-only and `--linux-distro` is Linux-only.
+Sources have neither a binary platform nor R series, and Windows has a fixed
+x86_64 platform.
+
+Fully specified commands do not prompt. Bare `upload` requires a terminal and
+opens Cliclack's searchable multiselect with `.tar.gz`, `.tgz`, and `.zip` files
+from the current directory tree, with no depth limit. Build/output
+directories and Git-ignored files are included; hidden directories and directory
+symlinks are not traversed. Paths are sorted, with nothing selected initially:
+type to filter, Space to select, and Enter to continue. There is no manual path
+entry in this form. If no archives are found, run from a directory containing
+archives or supply one explicitly with `upload <file>`. The form then asks explicitly
+whether to allow replacement. Missing metadata is requested
+separately for each file; answers do not carry over to another archive. All files
+are resolved before any publication. An explicit file with missing metadata also
+prompts when stdin and stderr are terminals. Noninteractive commands report
+missing information through miette instead of waiting for input.
+
+Interactive uploads, rebuilds, and deletions use native Cliclack multiprogress. Each archive
+has one line whose status changes as it is processed. Full rebuilds
+show measured download bytes, then switch the same line to a spinner for
+extraction, DESCRIPTION comparison, and optional replacement. Uploads use one
+spinner through extraction, validation, archive upload, and DESCRIPTION saving.
+Each target has one index bar; ordinary rebuilds use that same line while reading
+saved descriptions and publishing indexes. There is no overall progress bar.
+A temporary setup spinner covers connection, lock waiting, and inventory, then
+clears before artifact work begins. Group timers start after input prompts.
+Delete shows each archive and DESCRIPTION removal on one changing line, with
+target index bars. Deletions remain sequential. Commands
+finish their progress groups and close the form on success, error, or cancellation.
+Noninteractive runs retain plain logs; set `RUST_LOG` explicitly when you need
+diagnostic logs in a terminal.
+
 For Docker, mount local archives and use container paths; interactive forms also
 require `docker run -it`.
 
@@ -258,13 +389,16 @@ It writes the archive and DESCRIPTION, then regenerates each affected target's
 PACKAGES and PACKAGES.gz once from saved sidecars. Other archives are not
 re-extracted, and other targets' indexes are not rewritten.
 
-Delete takes a package name and version, or offers a searchable package/version
-selection when invoked without arguments in a terminal. It removes that version's
+Delete takes a package name and version, or offers Cliclack's searchable multiselect
+when invoked without arguments in a terminal. Type to filter, Space to select
+package/version pairs, and Enter to delete the selected versions; nothing is
+selected initially. It removes each selected version's
 source and every binary build across platforms and R series, along with their
 DESCRIPTION sidecars. Other package names and versions are retained. Version
 matching uses the metadata crate's version equality.
 
-The matching archives are discovered while holding the writer lock. Each affected
+The entire selection shares one writer lock. Matching archives are discovered
+while holding that lock. Each affected
 target's indexes are refreshed once, including empty indexes after deleting the
 last package. An absent package version is a successful no-op.
 
@@ -274,7 +408,7 @@ reports that changes may be partial. Stop the writer, clear the lock, and use
 `rebuild --full` to recover derived data before retrying. Rebuild now covers source
 and binary targets, and treats their stored target paths as authoritative.
 
-The Azure CLI image test covers batch upload, replacement, deletion, and index
+The Azure CLI image test covers single-file uploads, replacement, deletion, and index
 updates. Interactive terminal prompts remain outside automated coverage. The
 renv test seeds storage directly and exercises full rebuilding, source and binary
 index generation, and package installation through HTTP.
@@ -288,7 +422,7 @@ One multistage `Dockerfile` builds the release binary once for both Bake targets
 
 | Target | Local tag | Purpose |
 | --- | --- | --- |
-| `runtime` | `rrepo-server:dev` | Non-root, shell-free distroless image; binary entrypoint starts the server when given no subcommand |
+| `runtime` | `rrepo-server:dev` | Non-root, shell-free distroless image; binary entrypoint with `serve` as the default command |
 | `ci` | `rrepo-server:dev-ci` | Ubuntu 24.04 with the same binary on PATH, certificates, and runtime libraries; defaults to Bash with no entrypoint |
 
 The CI image retains Ubuntu's default root user so jobs can install their own
@@ -340,7 +474,7 @@ docker run --rm --env-file storage.env \
 
 docker run --rm --env-file storage.env rrepo-server:dev delete package 1.0
 
-# Interactive path form; completion sees paths inside the container:
+# Interactive archive picker; paths refer to files inside the container:
 docker run --rm -it --env-file storage.env \
   --mount "type=bind,source=$PWD/packages,target=/packages,readonly" \
   rrepo-server:dev upload
@@ -398,7 +532,9 @@ Storage ETags before and after serving verify that startup does not write.
 Locking tests also verify reads continue while a writer holds the lock and
 cancelling a waiter leaves the owner's lock untouched. Full rebuild tests check
 that earlier DESCRIPTION repairs persist if a later archive fails validation,
-while existing indexes remain intact.
+while existing indexes remain intact. Full rebuilds also exercise a concurrency
+limit of one; storage tests verify that cloned clients share permits and streamed
+downloads release them on EOF or drop.
 
 The binary tests seed all 17 published archives from the pinned Sentry and
 Azure Identity releases, with explicit per-target indexes. They check exact bytes,
@@ -428,7 +564,7 @@ The mutation test automatically builds the Ubuntu CI image through Bake, copies
 the package fixtures into it, and executes the actual `rrepo-server` CLI there.
 It uses Azurite and the same simulated managed identity endpoint as the runtime
 image test; no credentials or storage service need to be supplied by the caller.
-This test is Azure-only. It uploads all 21 source/binary archives in one batch,
+This test is Azure-only. It uploads all 21 source/binary archives individually,
 checks archives, DESCRIPTION sidecars, and both index formats, rejects invalid
 inputs and overwrites, verifies `--force` repairs replaced bytes, and deletes a
 package version across all targets while retaining other versions. It also checks

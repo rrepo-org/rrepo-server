@@ -1,16 +1,15 @@
-//! Index reconstruction from authoritative archive objects and saved descriptions.
-
-use std::collections::BTreeSet;
+//! Repository inventory and description operations used by rebuild workflows.
 
 use super::{
     Error, index, invalid,
-    layout::{Artifact, IndexFormat, Target},
-    lock::WriteLock,
+    layout::{Artifact, Target},
     metadata,
 };
-use crate::storage::{self, Storage};
+use crate::storage::{self, StorageClient};
+use r_packages::PackageRecord;
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
+pub const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 const MAX_DESCRIPTION: u64 = 1024 * 1024;
 
 #[allow(
@@ -21,117 +20,79 @@ pub(super) fn is_archive(key: &str) -> bool {
     key.ends_with(".tar.gz") || key.ends_with(".tgz") || key.ends_with(".zip")
 }
 
-pub(super) async fn inventory(storage: &Storage, target: &Target) -> Result<Vec<Artifact>, Error> {
-    let mut keys = storage
+/// Lists the authoritative archives in one target.
+///
+/// # Errors
+/// Returns storage failures and invalid archive paths.
+pub async fn inventory(
+    storage_client: &StorageClient,
+    target: &Target,
+) -> Result<Vec<Artifact>, Error> {
+    storage_client
         .list_keys(&format!("packages/{}/", target.directory()))
-        .await?;
-    keys.sort_unstable();
-    keys.dedup();
-    keys.iter()
+        .await?
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .iter()
         .filter(|key| is_archive(key))
         .map(|key| Artifact::parse(key))
         .collect()
 }
 
-async fn targets(storage: &Storage) -> Result<BTreeSet<Target>, Error> {
-    let mut targets = BTreeSet::from([Target::Source]);
-    for key in storage.list_keys("packages/").await? {
-        if is_archive(&key) {
-            targets.insert(Artifact::parse(&key)?.target);
-        }
-    }
-    // Include empty repositories whose last archive was removed out of band.
-    for key in storage.list_keys("indexes/").await? {
-        if let Some(directory) = key.strip_prefix("indexes/").and_then(|key| {
-            key.strip_suffix("/PACKAGES")
-                .or_else(|| key.strip_suffix("/PACKAGES.gz"))
-        }) && let Some(target) = Target::parse_directory(directory)
-        {
-            targets.insert(target);
-        }
-    }
-    Ok(targets)
-}
-
-/// Rebuilds all source and binary indexes, optionally re-extracting descriptions.
-/// Each repaired description is validated and published before moving to the next archive.
+/// Lists archives and existing index targets concurrently.
 ///
 /// # Errors
-/// Reports metadata and storage failures. Failed writes or cancellation retain the writer lock.
-pub async fn rebuild(storage: &Storage, full: bool) -> Result<usize, Error> {
-    let lock = WriteLock::acquire(storage).await?;
-    let result = async { refresh(storage, &targets(storage).await?, full).await }.await;
-    if !matches!(&result, Err(Error::Publish(_))) {
-        lock.release(storage).await?;
-    }
-    result
-}
-
-/// Caller already owns the repository writer lock.
-pub(super) async fn refresh(
-    storage: &Storage,
-    targets: &BTreeSet<Target>,
-    full: bool,
-) -> Result<usize, Error> {
-    let mut count = 0;
-    for target in targets {
-        let artifacts = inventory(storage, target).await?;
-        let mut records = Vec::new();
-        for artifact in &artifacts {
-            let key = artifact.description_key();
-            let bytes = description(storage, artifact, full).await?;
-            let record = metadata::parse(&bytes, &key)?;
-            records.push(index::record(artifact, &record)?);
-            if full {
-                let unchanged = match storage.read_bounded(&key, MAX_DESCRIPTION).await {
-                    Ok(saved) => saved == bytes,
-                    Err(storage::ReadError::Storage(error)) if error.is_not_found() => false,
-                    Err(storage::ReadError::TooLarge { .. }) => false,
-                    Err(error) => return Err(error.into()),
-                };
-                if !unchanged {
-                    storage
-                        .write(&key, bytes, "text/plain; charset=utf-8")
-                        .await
-                        .map_err(Error::Publish)?;
-                }
-            }
-        }
-        let (text, compressed) = index::render(records)?;
-        storage
-            .write(
-                &target.index_key(IndexFormat::Gzip),
-                compressed,
-                "application/gzip",
-            )
-            .await
-            .map_err(Error::Publish)?;
-        storage
-            .write(
-                &target.index_key(IndexFormat::Plain),
-                text.into_bytes(),
-                "text/plain; charset=utf-8",
-            )
-            .await
-            .map_err(Error::Publish)?;
-        count += artifacts.len();
-    }
-    Ok(count)
-}
-
-async fn description(storage: &Storage, artifact: &Artifact, full: bool) -> Result<Vec<u8>, Error> {
-    if full {
-        let key = artifact.archive_key();
-        let archive = storage.read_bounded(&key, MAX_ARCHIVE).await?;
-        let package = artifact.package().to_owned();
-        return tokio::task::spawn_blocking(move || {
-            r_archive::package_description(&archive, &package)
+/// Returns storage failures and invalid archive paths.
+pub async fn inventory_all(
+    storage_client: &StorageClient,
+) -> Result<BTreeMap<Target, Vec<Artifact>>, Error> {
+    let (packages, indexes) = tokio::try_join!(
+        storage_client.list_keys("packages/"),
+        storage_client.list_keys("indexes/"),
+    )?;
+    let targets = packages
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .iter()
+        .filter(|key| is_archive(key))
+        .map(|key| Artifact::parse(key))
+        .try_fold(
+            BTreeMap::from([(Target::Source, Vec::new())]),
+            |mut targets, artifact| {
+                let artifact = artifact?;
+                targets
+                    .entry(artifact.target.clone())
+                    .or_default()
+                    .push(artifact);
+                Ok::<_, Error>(targets)
+            },
+        )?;
+    // Existing indexes also identify targets whose last archive was removed.
+    Ok(indexes
+        .iter()
+        .filter_map(|key| {
+            let directory = key.strip_prefix("indexes/")?;
+            let directory = directory
+                .strip_suffix("/PACKAGES")
+                .or_else(|| directory.strip_suffix("/PACKAGES.gz"))?;
+            Target::parse_directory(directory)
         })
-        .await?
-        .map_err(|error| invalid(&key, error));
-    }
+        .fold(targets, |mut targets, target| {
+            targets.entry(target).or_default();
+            targets
+        }))
+}
+
+/// Reads a saved DESCRIPTION for ordinary index rebuilding.
+///
+/// # Errors
+/// Reports a missing sidecar with the full-rebuild recovery instruction.
+pub async fn read_description(
+    storage_client: &StorageClient,
+    artifact: &Artifact,
+) -> Result<Vec<u8>, Error> {
     let key = artifact.description_key();
-    storage
+    storage_client
         .read_bounded(&key, MAX_DESCRIPTION)
         .await
         .map_err(|error| match error {
@@ -140,4 +101,45 @@ async fn description(storage: &Storage, artifact: &Artifact, full: bool) -> Resu
             }
             error => error.into(),
         })
+}
+
+/// Validates a description against its archive and creates an index record.
+///
+/// # Errors
+/// Returns invalid DESCRIPTION or archive metadata errors.
+pub fn record(artifact: &Artifact, bytes: &[u8]) -> Result<PackageRecord, Error> {
+    let description = metadata::parse(bytes, &artifact.description_key())?;
+    index::record(artifact, &description)
+}
+
+/// Extracts DESCRIPTION without blocking the async executor.
+///
+/// # Errors
+/// Returns archive errors or a failed extraction task.
+pub async fn extract_description(artifact: &Artifact, archive: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let key = artifact.archive_key();
+    let package = artifact.package().to_owned();
+    tokio::task::spawn_blocking(move || r_archive::package_description(&archive, &package))
+        .await?
+        .map_err(|error| invalid(&key, error))
+}
+
+/// Checks whether a sidecar needs replacement, treating missing or oversized data as stale.
+///
+/// # Errors
+/// Returns storage read failures.
+pub async fn description_changed(
+    storage_client: &StorageClient,
+    artifact: &Artifact,
+    bytes: &[u8],
+) -> Result<bool, Error> {
+    match storage_client
+        .read_bounded(&artifact.description_key(), MAX_DESCRIPTION)
+        .await
+    {
+        Ok(saved) => Ok(saved != bytes),
+        Err(storage::ReadError::Storage(error)) if error.is_not_found() => Ok(true),
+        Err(storage::ReadError::TooLarge { .. }) => Ok(true),
+        Err(error) => Err(error.into()),
+    }
 }

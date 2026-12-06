@@ -1,128 +1,42 @@
 mod cli;
-mod delete;
-mod upload;
+mod commands;
+mod connection;
+mod error;
 
 use std::process::ExitCode;
 
 use clap::Parser;
 use rrepo_server::storage;
-use rrepo_server::storage::Storage;
-use tokio::net::TcpListener;
 
-use cli::{Args, Command};
-
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
-enum Error {
-    #[error("{0}")]
-    #[diagnostic(help(
-        "Pass the required command arguments, or use an interactive terminal. With Docker, use -it and mount the package directory."
-    ))]
-    InputRequired(String),
-    #[error(transparent)]
-    Task(#[from] tokio::task::JoinError),
-    #[error(transparent)]
-    Read(#[from] storage::ReadError),
-    #[error("operation cancelled; inspect the writer lock before restarting")]
-    Cancelled,
-    #[error(transparent)]
-    #[diagnostic(transparent)]
-    Repository(#[from] rrepo_server::repository::Error),
-    #[error(transparent)]
-    Configuration(#[from] cli::ConfigError),
-    #[error("cannot access configured bucket: {0}")]
-    Storage(#[from] storage::Error),
-    #[error("I/O failed: {0}")]
-    Io(#[from] std::io::Error),
-}
+use cli::{Args, Command, interactive};
+use error::Error;
 
 #[tokio::main]
-async fn main() -> ExitCode {
-    let args = Args::parse();
+async fn main() -> miette::Result<ExitCode> {
+    let Args { command } = Args::parse();
+    let default_filter = match &command {
+        Command::Upload(_) | Command::Delete(_) | Command::Rebuild(_) if interactive() => "warn",
+        _ => "rrepo_server=info",
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "rrepo_server=info".into()),
+                .unwrap_or_else(|_| default_filter.into()),
         )
         .init();
-    let operation = async {
-        match &args.command {
-            None => serve(&args).await,
-            Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
-            Some(Command::Lock) => show_lock(&args).await,
-            Some(Command::Unlock) => unlock(&args).await,
-            Some(Command::Upload(options)) => upload::upload(&args, options.clone()).await,
-            Some(Command::Delete { package, version }) => {
-                delete::delete(&args, package.clone(), version.clone()).await
-            }
-        }
-    };
-    let result = if args.command.is_some() {
-        tokio::select! {
-            result = operation => result,
-            signal = tokio::signal::ctrl_c() => match signal {
-                Ok(()) => Err(Error::Cancelled),
-                Err(error) => Err(Error::Io(error)),
-            },
-        }
-    } else {
-        operation.await
+    let result = match command {
+        Command::Serve(args) => commands::serve::run(args).await,
+        Command::Rebuild(args) => commands::rebuild::run(args).await,
+        Command::Lock(args) => commands::lock::run(args).await,
+        Command::Unlock(args) => commands::unlock::run(args).await,
+        Command::Upload(args) => commands::upload::run(args).await,
+        Command::Delete(args) => commands::delete::run(args).await,
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{:?}", miette::Report::new(error));
-            ExitCode::FAILURE
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
+            Ok(ExitCode::FAILURE)
         }
+        Err(error) => Err(error.into()),
     }
-}
-
-async fn connect(args: &Args) -> Result<Storage, Error> {
-    args.validate()?;
-    let container = args.connect().await?;
-    container.check_access().await?;
-    Ok(container)
-}
-
-async fn rebuild(args: &Args, full: bool) -> Result<(), Error> {
-    let container = connect(args).await?;
-    let count = rrepo_server::repository::rebuild(&container, full).await?;
-    tracing::info!(packages = count, "rebuilt repository indexes");
-    Ok(())
-}
-
-async fn show_lock(args: &Args) -> Result<(), Error> {
-    let container = connect(args).await?;
-    match rrepo_server::repository::lock::owner(&container).await? {
-        Some(owner) => println!("Writer lock owner: {owner}"),
-        None => println!("No writer lock"),
-    }
-    Ok(())
-}
-
-async fn unlock(args: &Args) -> Result<(), Error> {
-    let container = connect(args).await?;
-    rrepo_server::repository::lock::unlock(&container).await?;
-    tracing::info!("writer lock cleared");
-    Ok(())
-}
-
-async fn serve(args: &Args) -> Result<(), Error> {
-    let container = connect(args).await?;
-    let listener = TcpListener::bind(args.listen).await?;
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let shutdown = async move {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {},
-            _ = terminate.recv() => {},
-        }
-        #[cfg(not(unix))]
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    tracing::info!(address = %listener.local_addr()?, bucket = %args.bucket, "serving read-only blobs");
-    axum::serve(listener, rrepo_server::router(container))
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    Ok(())
 }

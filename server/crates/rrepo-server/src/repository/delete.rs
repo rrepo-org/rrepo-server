@@ -1,78 +1,51 @@
-//! Package-version deletion across source and binary targets.
+//! Package-version selection across source and binary targets.
 
-use std::collections::BTreeSet;
-
+use super::{Error, layout::Artifact, rebuild};
+use crate::storage::StorageClient;
 use r_metadata::Version;
-
-use super::{Error, layout::Artifact, lock::WriteLock, rebuild};
-use crate::storage::Storage;
+use std::collections::BTreeSet;
 
 /// Lists package/version pairs for interactive selection without acquiring a lock.
 ///
 /// # Errors
 /// Returns storage failures and invalid repository paths.
-pub async fn choices(storage: &Storage) -> Result<Vec<(String, Version)>, Error> {
-    let mut packages = BTreeSet::new();
-    for key in storage.list_keys("packages/").await? {
-        if rebuild::is_archive(&key) {
-            let artifact = Artifact::parse(&key)?;
-            packages.insert((artifact.package().to_owned(), artifact.version().clone()));
-        }
-    }
-    Ok(packages.into_iter().collect())
+pub async fn choices(storage_client: &StorageClient) -> Result<Vec<(String, Version)>, Error> {
+    storage_client
+        .list_keys("packages/")
+        .await?
+        .iter()
+        .filter(|key| rebuild::is_archive(key))
+        .map(|key| {
+            Artifact::parse(key)
+                .map(|artifact| (artifact.package().to_owned(), artifact.version().clone()))
+        })
+        .collect::<Result<BTreeSet<_>, _>>()
+        .map(|packages| packages.into_iter().collect())
 }
 
-/// Deletes a package version's source and all binary builds, then refreshes their indexes.
-/// Other packages and versions are retained. An absent version is a successful no-op.
+/// Selects all archives matching the requested package versions.
+/// Call under the writer lock when preparing a deletion.
 ///
 /// # Errors
-/// Publication failure retains the writer lock for recovery.
-pub async fn delete(storage: &Storage, package: &str, version: &Version) -> Result<usize, Error> {
-    let lock = WriteLock::acquire(storage).await?;
-    // Select under the lock so concurrent publishers cannot change the matching set.
-    let selected = async {
-        let mut artifacts = Vec::new();
-        for key in storage.list_keys("packages/").await? {
-            if rebuild::is_archive(&key) {
-                let artifact = Artifact::parse(&key)?;
-                if artifact.package() == package && artifact.version() == version {
-                    artifacts.push(artifact);
-                }
-            }
-        }
-        Ok::<_, Error>(artifacts)
-    }
-    .await;
-    let artifacts = match selected {
-        Ok(artifacts) => artifacts,
-        Err(error) => {
-            lock.release(storage).await?;
-            return Err(error);
-        }
-    };
-    match delete_locked(storage, &artifacts).await {
-        Ok(count) => {
-            lock.release(storage).await?;
-            Ok(count)
-        }
-        Err(error) => Err(Error::Incomplete(Box::new(error))),
-    }
-}
-
-async fn delete_locked(storage: &Storage, artifacts: &[Artifact]) -> Result<usize, Error> {
-    let mut targets = BTreeSet::new();
-    for artifact in artifacts {
-        storage
-            .delete(&artifact.archive_key())
-            .await
-            .map_err(Error::Publish)?;
-        storage
-            .delete(&artifact.description_key())
-            .await
-            .map_err(Error::Publish)?;
-        targets.insert(artifact.target.clone());
-        tracing::info!(artifact = %artifact.repository_path(), "deleted package");
-    }
-    rebuild::refresh(storage, &targets, false).await?;
-    Ok(artifacts.len())
+/// Returns storage failures and invalid repository paths.
+pub async fn select(
+    storage_client: &StorageClient,
+    packages: &[(String, Version)],
+) -> Result<Vec<Artifact>, Error> {
+    storage_client
+        .list_keys("packages/")
+        .await?
+        .iter()
+        .filter(|key| rebuild::is_archive(key))
+        .map(|key| Artifact::parse(key))
+        .filter_map(|artifact| match artifact {
+            Ok(artifact) => packages
+                .iter()
+                .any(|(package, version)| {
+                    artifact.package() == package && artifact.version() == version
+                })
+                .then_some(Ok(artifact)),
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<Result<Vec<_>, Error>>()
 }

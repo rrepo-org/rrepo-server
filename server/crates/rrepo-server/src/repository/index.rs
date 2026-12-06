@@ -37,7 +37,11 @@ pub(super) fn record(artifact: &Artifact, record: &Description) -> Result<Packag
         .build())
 }
 
-pub(super) fn render(records: Vec<PackageRecord>) -> Result<(String, Vec<u8>), std::io::Error> {
+/// Builds the plain and compressed PACKAGES representations.
+///
+/// # Errors
+/// Returns compression errors.
+pub fn render(records: Vec<PackageRecord>) -> Result<(String, Vec<u8>), std::io::Error> {
     let mut text = Packages::from_records(records).to_string();
     if !text.is_empty() {
         text.push('\n');

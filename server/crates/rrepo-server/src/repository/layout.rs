@@ -6,13 +6,13 @@ use r_packages::PackageRecord;
 use super::{Error, invalid};
 
 #[derive(Clone, Copy)]
-pub(crate) enum IndexFormat {
+pub enum IndexFormat {
     Plain,
     Gzip,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Target {
+pub enum Target {
     Source,
     Windows {
         r_series: RSeries,
@@ -59,7 +59,7 @@ impl std::str::FromStr for RSeries {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Platform(String);
+pub struct Platform(String);
 
 impl Platform {
     pub(crate) fn parse(value: &str) -> Option<Self> {
@@ -74,7 +74,8 @@ impl fmt::Display for Platform {
 }
 
 impl Target {
-    pub(super) fn directory(&self) -> String {
+    #[must_use]
+    pub fn directory(&self) -> String {
         match self {
             Self::Source => "source".into(),
             Self::Windows { r_series } => format!("binary/windows-x86_64/{r_series}"),
@@ -129,7 +130,8 @@ impl Target {
         }
     }
 
-    pub(crate) fn index_key(&self, format: IndexFormat) -> String {
+    #[must_use]
+    pub fn index_key(&self, format: IndexFormat) -> String {
         let filename = match format {
             IndexFormat::Plain => "PACKAGES",
             IndexFormat::Gzip => "PACKAGES.gz",
@@ -172,8 +174,8 @@ fn valid_platform(platform: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Artifact {
-    pub(super) target: Target,
+pub struct Artifact {
+    pub target: Target,
     package: String,
     version: Version,
     r_triplet: Option<String>,
@@ -228,7 +230,8 @@ impl Artifact {
         })
     }
 
-    pub(super) fn repository_path(&self) -> String {
+    #[must_use]
+    pub fn repository_path(&self) -> String {
         format!("{}/{}", self.target.contrib(), self.filename())
     }
 
@@ -253,11 +256,13 @@ impl Artifact {
         format!("{}_{}{triplet}{extension}", self.package, self.version)
     }
 
-    pub(super) fn archive_key(&self) -> String {
+    #[must_use]
+    pub fn archive_key(&self) -> String {
         format!("{}/{}", self.directory(), self.filename())
     }
 
-    pub(super) fn description_key(&self) -> String {
+    #[must_use]
+    pub fn description_key(&self) -> String {
         format!("{}/DESCRIPTION", self.directory())
     }
 
