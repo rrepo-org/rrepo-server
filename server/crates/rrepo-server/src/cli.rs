@@ -44,7 +44,7 @@ pub(crate) struct Args {
 pub(crate) enum Command {
     /// Upload source and binary archives, inferring each artifact's target.
     Upload(UploadArgs),
-    /// Delete a package version, including its source and all binary builds.
+    /// Delete a package version, or select multiple versions interactively, across all targets.
     Delete {
         /// Package name. Select interactively if omitted.
         #[arg(requires = "version")]

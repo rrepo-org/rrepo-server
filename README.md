@@ -253,6 +253,13 @@ repository platform such as `noble-x86_64`. This must match the client's binary
 package type (for example `linux.binary.noble-x86_64`). Linux binaries must
 include their architecture in DESCRIPTION's Built triplet.
 
+Distro labels are not a fixed list of supported operating systems. They accept
+ASCII letters, digits, hyphens, underscores, and periods, starting with a letter
+or digit; the complete platform label including architecture is limited to 128
+bytes. Labels are preserved exactly, so clients must use the same spelling.
+The server does not verify distro or system-library compatibility. Our Linux
+client end-to-end coverage is Ubuntu Noble x86_64.
+
 `--kind source|windows|macos|linux`, `--platform`, `--linux-distro`, and `--r-series`
 require an explicit file and apply only to it. Kind is an enum, R series is typed,
 and platform/distro labels remain strings. Supplied values fill missing information
@@ -285,13 +292,16 @@ It writes the archive and DESCRIPTION, then regenerates each affected target's
 PACKAGES and PACKAGES.gz once from saved sidecars. Other archives are not
 re-extracted, and other targets' indexes are not rewritten.
 
-Delete takes a package name and version, or offers a searchable package/version
-selection when invoked without arguments in a terminal. It removes that version's
+Delete takes a package name and version, or offers Cliclack's searchable multiselect
+when invoked without arguments in a terminal. Type to filter, Space to select
+package/version pairs, and Enter to delete the selected versions; nothing is
+selected initially. It removes each selected version's
 source and every binary build across platforms and R series, along with their
 DESCRIPTION sidecars. Other package names and versions are retained. Version
 matching uses the metadata crate's version equality.
 
-The matching archives are discovered while holding the writer lock. Each affected
+The entire selection shares one writer lock. Matching archives are discovered
+while holding that lock. Each affected
 target's indexes are refreshed once, including empty indexes after deleting the
 last package. An absent package version is a successful no-op.
 

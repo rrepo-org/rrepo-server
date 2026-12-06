@@ -18,8 +18,8 @@ pub(crate) async fn delete(
         ));
     }
     let storage = connect(args).await?;
-    let (package, version) = if let (Some(package), Some(version)) = (package, version) {
-        (package, version)
+    let packages = if let (Some(package), Some(version)) = (package, version) {
+        vec![(package, version)]
     } else {
         let choices = repository::delete::choices(&storage).await?;
         if choices.is_empty() {
@@ -27,10 +27,14 @@ pub(crate) async fn delete(
             return Ok(());
         }
         tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
-            cliclack::intro("Delete a package version")?;
+            cliclack::intro("Delete package versions")?;
+            cliclack::log::info(
+                "Type to filter, Space to select, Enter to delete the selected versions.",
+            )?;
             let mut select =
-                cliclack::select("Package version to delete (source and all binaries)")
-                    .filter_mode();
+                cliclack::multiselect("Package versions to delete (source and all binaries)")
+                    .filter_mode()
+                    .max_rows(10);
             for (package, version) in choices {
                 let label = format!("{package} {version}");
                 select = select.item((package, version), label, "");
@@ -39,7 +43,7 @@ pub(crate) async fn delete(
         })
         .await??
     };
-    let count = repository::delete::delete(&storage, &package, &version).await?;
+    let count = repository::delete::delete(&storage, &packages).await?;
     tracing::info!(
         artifacts = count,
         "delete complete; affected indexes rebuilt"

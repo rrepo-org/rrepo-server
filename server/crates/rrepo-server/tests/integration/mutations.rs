@@ -15,6 +15,62 @@ use crate::{
 };
 
 #[tokio::test]
+async fn azure_deletes_selected_package_versions_together() -> TestResult {
+    let fixture = Fixture::start(Backend::Azure).await?;
+    for &(file, digest, key, _) in SOURCES {
+        fixture
+            .storage
+            .write(key, fixture_bytes(file, digest)?, "application/gzip")
+            .await?;
+    }
+    let &(file, digest, _, binary_key, _, prefix) = BINARIES
+        .iter()
+        .find(|row| row.3.contains("/azidentity/1.2.0/"))
+        .unwrap();
+    fixture
+        .storage
+        .write(
+            binary_key,
+            fixture_bytes(file, digest)?,
+            "application/octet-stream",
+        )
+        .await?;
+    fixture.rebuild(true, true).await?;
+    let before = fixture.snapshot().await?;
+
+    let selected = vec![
+        ("isocurrencies".into(), "0.1.0".parse()?),
+        ("azidentity".into(), "1.2.0".parse()?),
+    ];
+    assert_eq!(
+        rrepo_server::repository::delete::delete(&fixture.storage, &selected).await?,
+        3
+    );
+
+    let after = fixture.snapshot().await?;
+    for (key, etag) in &before {
+        if key.contains("/isocurrencies/0.1.0/") || key.contains("/azidentity/1.2.0/") {
+            assert!(!after.contains_key(key), "{key} survived deletion");
+        } else if key.starts_with("packages/") {
+            assert_eq!(after.get(key), Some(etag), "{key} should not change");
+        }
+    }
+    let indexes = BTreeMap::from([
+        (
+            "indexes/source".into(),
+            vec![
+                "sentry.sdk_0.1.1.tar.gz".into(),
+                "azidentity_1.1.0.tar.gz".into(),
+            ],
+        ),
+        (prefix.into(), Vec::new()),
+    ]);
+    check_indexes(&fixture, &indexes).await?;
+    assert!(lock::owner(&fixture.storage).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let build = Command::new("docker")

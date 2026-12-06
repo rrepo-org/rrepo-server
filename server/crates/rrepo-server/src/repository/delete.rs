@@ -22,12 +22,16 @@ pub async fn choices(storage: &Storage) -> Result<Vec<(String, Version)>, Error>
     Ok(packages.into_iter().collect())
 }
 
-/// Deletes a package version's source and all binary builds, then refreshes their indexes.
+/// Deletes selected package versions' sources and all binary builds under one writer lock.
+/// Refreshes each affected target's indexes once.
 /// Other packages and versions are retained. An absent version is a successful no-op.
 ///
 /// # Errors
 /// Publication failure retains the writer lock for recovery.
-pub async fn delete(storage: &Storage, package: &str, version: &Version) -> Result<usize, Error> {
+pub async fn delete(storage: &Storage, packages: &[(String, Version)]) -> Result<usize, Error> {
+    if packages.is_empty() {
+        return Ok(0);
+    }
     let lock = WriteLock::acquire(storage).await?;
     // Select under the lock so concurrent publishers cannot change the matching set.
     let selected = async {
@@ -35,7 +39,9 @@ pub async fn delete(storage: &Storage, package: &str, version: &Version) -> Resu
         for key in storage.list_keys("packages/").await? {
             if rebuild::is_archive(&key) {
                 let artifact = Artifact::parse(&key)?;
-                if artifact.package() == package && artifact.version() == version {
+                if packages.iter().any(|(package, version)| {
+                    artifact.package() == package && artifact.version() == version
+                }) {
                     artifacts.push(artifact);
                 }
             }
