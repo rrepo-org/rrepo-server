@@ -244,21 +244,25 @@ rrepo-server lock            # Show the current writer lock owner.
 rrepo-server unlock          # Clear the current lock after stopping its writer.
 ```
 
-When using flags instead of environment variables, place storage flags before
+When using flags instead of environment variables, place storage flags after
 the subcommand. Rebuilding requires storage write and lock-delete access; the HTTP server only
 reads. Directly seeded archives need a full rebuild before appearing in indexes.
 Ordinary rebuilding fails if a description is missing or invalid. Orphaned
 sidecars are ignored; an empty repository produces empty indexes.
 
-All descriptions must validate and agree with archive paths before indexes are
-written. Versions use R's numeric equality, so `1.0` and `1.0.0` are equivalent;
+All descriptions for a target must validate and agree with archive paths before
+that target’s indexes are written. Versions use R's numeric equality, so `1.0` and
+`1.0.0` are equivalent;
 index entries retain the version spelling and filename from the archive path.
 Full rebuilding validates and writes each changed DESCRIPTION individually,
 preserving unchanged sidecars. It does not buffer all repaired descriptions.
-Jobs for a target are drained before errors are returned, so sidecar writes cannot
-outlive lock release. Repairs can remain if another archive fails validation;
-that target's previous indexes are retained. Failed writes retain the writer lock.
-Index records are assembled in memory per target, in deterministic inventory order.
+One bounded queue processes archives across all targets. As soon as a target’s
+records are complete, its index publication takes the next available slot in the
+same budget. On failure, no new jobs start; active archive and index jobs drain
+before returning, so writes cannot outlive lock release. Completed repairs and
+published targets remain. Targets with incomplete records keep their previous
+indexes; a failed index write can leave a partial update and retains the writer lock. Index records are assembled in memory per
+target, in deterministic inventory order.
 Full rebuild lists and groups archive metadata once instead of listing each target
 again, including existing empty index targets.
 

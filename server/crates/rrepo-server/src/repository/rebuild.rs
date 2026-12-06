@@ -1,9 +1,9 @@
 //! Index reconstruction from authoritative archive objects and saved descriptions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cliclack::{MultiProgress, ProgressBar};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use r_packages::PackageRecord;
 
 use super::{
@@ -95,17 +95,7 @@ pub async fn rebuild(
             bar.set_length((count + inventory.len() * 2 + 1) as u64);
             bar.set_message("Rebuilding indexes");
         }
-        for (target, artifacts) in inventory {
-            refresh_target(
-                storage_client,
-                &target,
-                &artifacts,
-                full,
-                progress,
-                overall.as_ref(),
-            )
-            .await?;
-        }
+        refresh_inventory(storage_client, inventory, full, progress, overall.as_ref()).await?;
         Ok(count)
     }
     .await;
@@ -138,52 +128,138 @@ pub(super) async fn refresh(
     targets: &BTreeSet<Target>,
     progress: Option<&MultiProgress>,
 ) -> Result<usize, Error> {
-    let mut count = 0;
+    let mut selected = BTreeMap::new();
     for target in targets {
-        let artifacts = inventory(storage_client, target).await?;
-        refresh_target(storage_client, target, &artifacts, false, progress, None).await?;
-        count += artifacts.len();
+        selected.insert(target.clone(), inventory(storage_client, target).await?);
     }
+    let count = selected.values().map(Vec::len).sum();
+    refresh_inventory(storage_client, selected, false, progress, None).await?;
     Ok(count)
 }
 
-async fn refresh_target(
+enum Job {
+    Archive {
+        artifact: Artifact,
+        position: usize,
+    },
+    Index {
+        target: Target,
+        records: Vec<PackageRecord>,
+    },
+}
+
+struct TargetRecords {
+    expected: usize,
+    records: BTreeMap<usize, PackageRecord>,
+}
+
+async fn refresh_inventory(
     storage_client: &StorageClient,
-    target: &Target,
-    artifacts: &[Artifact],
+    inventory: BTreeMap<Target, Vec<Artifact>>,
     full: bool,
     progress: Option<&MultiProgress>,
     overall: Option<&ProgressBar>,
 ) -> Result<(), Error> {
-    let mut jobs = stream::iter(artifacts.iter().map(|artifact| async move {
-        let result = record(storage_client, artifact, full, progress).await;
-        if let Some(bar) = overall {
-            bar.inc(1);
+    let mut pending = VecDeque::new();
+    let mut targets = BTreeMap::new();
+    for (target, artifacts) in inventory {
+        if artifacts.is_empty() {
+            pending.push_back(Job::Index {
+                target,
+                records: Vec::new(),
+            });
+        } else {
+            targets.insert(
+                target,
+                TargetRecords {
+                    expected: artifacts.len(),
+                    records: BTreeMap::new(),
+                },
+            );
+            pending.extend(
+                artifacts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, artifact)| Job::Archive { artifact, position }),
+            );
         }
-        result
-    }))
-    .buffered(storage_client.concurrency());
-    let mut records = Vec::with_capacity(artifacts.len());
+    }
+    let mut jobs = FuturesUnordered::new();
+    for _ in 0..storage_client.concurrency() {
+        if let Some(job) = pending.pop_front() {
+            jobs.push(run_job(storage_client, job, full, progress, overall));
+        }
+    }
     let mut failure = None;
     let mut publication_failed = false;
-    // Drain bounded jobs before returning: no in-flight sidecar writes may outlive lock release.
-    // Ordered buffering also keeps PACKAGES output deterministic.
     while let Some(result) = jobs.next().await {
         match result {
-            Ok(record) => records.push(record),
+            Ok(Some((target, position, record))) if failure.is_none() => {
+                let state = targets
+                    .get_mut(&target)
+                    .expect("archive target is inventoried");
+                state.records.insert(position, record);
+                if state.records.len() == state.expected {
+                    let state = targets.remove(&target).expect("completed target exists");
+                    // Publish ready targets without waiting for unrelated archives.
+                    // Inventory order makes output independent of completion order.
+                    pending.push_front(Job::Index {
+                        target,
+                        records: state.records.into_values().collect(),
+                    });
+                }
+            }
+            Ok(_) => {}
             Err(error) => {
                 publication_failed |= matches!(&error, Error::Publish(_));
                 failure.get_or_insert(error);
             }
         }
+        // Index writes use the same job budget. After a failure, drain active
+        // archive and index jobs without starting any remaining work.
+        if failure.is_none()
+            && let Some(job) = pending.pop_front()
+        {
+            jobs.push(run_job(storage_client, job, full, progress, overall));
+        }
     }
-    if let Some(error) = failure {
-        return Err(if publication_failed {
-            Error::Incomplete(Box::new(error))
-        } else {
-            error
-        });
+    match failure {
+        Some(error) if publication_failed => Err(Error::Incomplete(Box::new(error))),
+        Some(error) => Err(error),
+        None => Ok(()),
     }
+}
+
+/// Archive jobs produce a record; index jobs only publish their completed target.
+async fn run_job(
+    storage_client: &StorageClient,
+    job: Job,
+    full: bool,
+    progress: Option<&MultiProgress>,
+    overall: Option<&ProgressBar>,
+) -> Result<Option<(Target, usize, PackageRecord)>, Error> {
+    match job {
+        Job::Archive { artifact, position } => {
+            let result = record(storage_client, &artifact, full, progress).await;
+            if let Some(bar) = overall {
+                bar.inc(1);
+            }
+            result.map(|record| Some((artifact.target, position, record)))
+        }
+        Job::Index { target, records } => {
+            publish_index(storage_client, &target, records, progress, overall).await?;
+            Ok(None)
+        }
+    }
+}
+
+async fn publish_index(
+    storage_client: &StorageClient,
+    target: &Target,
+    records: Vec<PackageRecord>,
+    progress: Option<&MultiProgress>,
+    overall: Option<&ProgressBar>,
+) -> Result<(), Error> {
     let (text, compressed) = index::render(records)?;
     let publication = progress.map(|group| {
         let bar = group.add(cliclack::progress_bar(2));
@@ -330,3 +406,6 @@ async fn description(
             error => error.into(),
         })
 }
+
+#[cfg(test)]
+mod tests;
