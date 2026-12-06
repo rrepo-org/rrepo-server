@@ -11,7 +11,7 @@ pub(crate) async fn delete(
     args: &Args,
     package: Option<String>,
     version: Option<Version>,
-    progress: Option<&cliclack::ProgressBar>,
+    progress: &mut Option<cliclack::ProgressBar>,
 ) -> Result<(), Error> {
     if (package.is_none() || version.is_none()) && !cli::interactive() {
         return Err(Error::InputRequired(
@@ -43,6 +43,10 @@ pub(crate) async fn delete(
         })
         .await??
     };
+    if cli::interactive() {
+        *progress = Some(cliclack::progress_bar(1));
+    }
+    let progress = progress.as_ref();
     if let Some(progress) = progress {
         progress.start("Waiting for repository writer lock");
     }

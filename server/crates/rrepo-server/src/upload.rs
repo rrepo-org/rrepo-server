@@ -14,10 +14,14 @@ use crate::{
 pub(crate) async fn upload(
     args: &Args,
     options: UploadArgs,
-    progress: Option<&cliclack::ProgressBar>,
+    progress: &mut Option<cliclack::ProgressBar>,
 ) -> Result<(), Error> {
     args.connection.validate()?;
     let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
+    if cli::interactive() {
+        *progress = Some(cliclack::progress_bar(1));
+    }
+    let progress = progress.as_ref();
     if let Some(progress) = progress {
         progress.start("Connecting to repository");
     }

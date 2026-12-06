@@ -42,16 +42,16 @@ enum Error {
 async fn main() -> ExitCode {
     let args = Args::parse();
     let interactive = cli::interactive() && args.command.is_some();
-    let progress = (interactive
+    let show_progress = interactive
         && matches!(
             args.command,
             Some(Command::Upload(_) | Command::Delete { .. })
-        ))
-    .then(|| cliclack::progress_bar(1));
+        );
+    let mut progress = None;
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                if progress.is_some() {
+                if show_progress {
                     "warn"
                 } else {
                     "rrepo_server=info"
@@ -76,10 +76,10 @@ async fn main() -> ExitCode {
             Some(Command::Lock) => show_lock(&args).await,
             Some(Command::Unlock) => unlock(&args).await,
             Some(Command::Upload(options)) => {
-                upload::upload(&args, options.clone(), progress.as_ref()).await
+                upload::upload(&args, options.clone(), &mut progress).await
             }
             Some(Command::Delete { package, version }) => {
-                delete::delete(&args, package.clone(), version.clone(), progress.as_ref()).await
+                delete::delete(&args, package.clone(), version.clone(), &mut progress).await
             }
         }
     };
