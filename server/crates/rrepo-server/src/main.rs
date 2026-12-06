@@ -14,20 +14,14 @@ use error::Error;
 #[tokio::main]
 async fn main() -> miette::Result<ExitCode> {
     let args = Args::parse();
-    let is_maintenance = !matches!(args.command, Command::Serve);
-    let interactive = cli::interactive() && is_maintenance;
-    let show_progress =
-        interactive && matches!(args.command, Command::Upload(_) | Command::Delete { .. });
+    let default_filter = match &args.command {
+        Command::Upload(_) | Command::Delete { .. } if cli::interactive() => "warn",
+        _ => "rrepo_server=info",
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                if show_progress {
-                    "warn"
-                } else {
-                    "rrepo_server=info"
-                }
-                .into()
-            }),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| default_filter.into()),
         )
         .init();
     match commands::run(args).await {
