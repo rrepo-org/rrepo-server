@@ -27,6 +27,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/rrepo-server /usr/local/bin/rrepo-server
+COPY LICENSE /usr/share/doc/rrepo-server/LICENSE
 COPY crates/r-archive/LICENSE /usr/share/doc/rrepo-server/r-archive-LICENSE
 ENV RREPO_LISTEN=0.0.0.0:8080
 EXPOSE 8080
@@ -35,6 +36,7 @@ CMD ["bash"]
 
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 COPY --from=build /out/rrepo-server /usr/local/bin/rrepo-server
+COPY LICENSE /usr/share/doc/rrepo-server/LICENSE
 COPY crates/r-archive/LICENSE /usr/share/doc/rrepo-server/r-archive-LICENSE
 ENV RREPO_LISTEN=0.0.0.0:8080
 EXPOSE 8080

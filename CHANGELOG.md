@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0
+
+Initial release of rrepo-server, a CLI for managing CRAN repositories in object
+storage with optional read-only HTTP serving.
+
+- Azure Blob Storage with managed identity or Azure CLI authentication; experimental S3 support.
+- Source and binary uploads, package-version deletion, and incremental or full index rebuilding.
+- CRAN contribution paths with derived DESCRIPTION sidecars and PACKAGES indexes.
+- Interactive repository selection, saved connections, and native progress displays.
+- Bounded concurrent storage operations and a shared writer lock with manual recovery.
+- Minimal server and Ubuntu CI container images.

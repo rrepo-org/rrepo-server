@@ -1,6 +1,12 @@
 # rrepo-server
 
-Local prototype of a bucket-backed R package repository.
+Manage a CRAN repository in Azure Blob Storage or S3, with optional HTTP serving.
+Part of the RPX/Rrepo ecosystem; separate from the managed Rrepo product.
+
+Release preparation for **0.1.0** uses Cargo Dist for native binaries and installers,
+and Docker Bake for the runtime and Ubuntu CI images. See [RELEASING.md](RELEASING.md)
+for signing, supported platforms, and the release process. The project is
+[MIT licensed](LICENSE); vendored code retains its own license.
 
 The repository root is the Cargo workspace. It contains:
 

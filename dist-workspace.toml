@@ -1,0 +1,57 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.33.0"
+# CI backends to support
+ci = "github"
+packages = ["rrepo-server"]
+pr-run-mode = "plan"
+github-attestations = true
+github-attestations-phase = "announce"
+github-release = "announce"
+github-build-setup = "../build-setup.yml"
+publish-jobs = ["./publish-docker"]
+plan-jobs = ["./release-check"]
+publish-prereleases = true
+# The installers to generate for each app
+installers = ["shell", "powershell"]
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Where to host releases
+hosting = "github"
+# Whether to install an updater program
+install-updater = false
+
+[dist.azure-windows-sign]
+endpoint = "https://weu.codesigning.azure.net/"
+account-name = "rpx-signing-account"
+certificate-profile-name = "rpx-public-trust"
+
+[dist.github-custom-runners]
+aarch64-unknown-linux-gnu = "ubuntu-24.04-arm"
+
+[dist.dependencies.apt]
+cmake = "*"
+pkg-config = "*"
+
+[dist.github-custom-job-permissions.publish-docker]
+contents = "read"
+packages = "write"
+id-token = "write"
+attestations = "write"
+
+[dist.github-custom-job-permissions.release-check]
+contents = "read"
+checks = "read"
+
+[dist.github-action-commits]
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4
+"actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803" # v6
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7
+"azure/login" = "7184910d9eb2b1c5e48f7073824a90609bb9b6d6" # v2

@@ -9,7 +9,14 @@ r-archive = { path = "crates/r-archive" }
 edition = "2024"
 rust-version = "1.88"
 publish = false
+license = "MIT"
+repository = "https://github.com/rrepo-org/rrepo-server"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

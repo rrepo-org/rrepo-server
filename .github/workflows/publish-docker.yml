@@ -1,0 +1,75 @@
+name: Publish Docker images
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: publish-docker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 90
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      TAG: ${{ fromJSON(inputs.plan).releases[0].app_version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish both images
+        id: bake
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7
+        with:
+          files: docker-bake.hcl
+          targets: runtime,ci
+          push: true
+          provenance: mode=max
+          sbom: true
+          set: |
+            *.platform=linux/amd64,linux/arm64
+            *.labels.org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            *.labels.org.opencontainers.image.revision=${{ github.sha }}
+            *.labels.org.opencontainers.image.version=${{ env.TAG }}
+            *.labels.org.opencontainers.image.licenses=MIT
+            *.cache-from=type=gha,scope=release-images
+            *.cache-to=type=gha,scope=release-images,mode=max
+      - name: Attest runtime image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ fromJSON(steps.bake.outputs.metadata).runtime['containerimage.digest'] }}
+          push-to-registry: true
+      - name: Attest CI image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ fromJSON(steps.bake.outputs.metadata).ci['containerimage.digest'] }}
+          push-to-registry: true
+      - name: Update stable aliases after both images succeed
+        if: ${{ !fromJSON(inputs.plan).announcement_is_prerelease }}
+        env:
+          RUNTIME_DIGEST: ${{ fromJSON(steps.bake.outputs.metadata).runtime['containerimage.digest'] }}
+          CI_DIGEST: ${{ fromJSON(steps.bake.outputs.metadata).ci['containerimage.digest'] }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$RUNTIME_DIGEST"
+          docker buildx imagetools create --tag "$IMAGE:latest-ci" "$IMAGE@$CI_DIGEST"
