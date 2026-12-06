@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::storage::{self, Storage};
+use crate::storage::{self, StorageClient};
 
 const KEY: &str = ".rrepo/write-lock";
 
@@ -19,12 +19,12 @@ impl WriteLock {
     ///
     /// # Errors
     /// Returns storage errors other than acquisition conflicts.
-    pub async fn acquire(storage: &Storage) -> Result<Self, storage::Error> {
+    pub async fn acquire(storage_client: &StorageClient) -> Result<Self, storage::Error> {
         let owner = Uuid::new_v4().to_string();
         let mut ceiling_ms = 100;
         let mut waiting = false;
         loop {
-            match storage
+            match storage_client
                 .create_if_absent(KEY, owner.as_bytes().to_vec())
                 .await
             {
@@ -52,8 +52,8 @@ impl WriteLock {
     ///
     /// # Errors
     /// Returns a storage failure if deletion fails or ownership has changed.
-    pub async fn release(self, storage: &Storage) -> Result<(), storage::Error> {
-        storage.delete_if_matches(KEY, &self.etag).await
+    pub async fn release(self, storage_client: &StorageClient) -> Result<(), storage::Error> {
+        storage_client.delete_if_matches(KEY, &self.etag).await
     }
 }
 
@@ -61,8 +61,8 @@ impl WriteLock {
 ///
 /// # Errors
 /// Returns storage failures or an oversized lock body.
-pub async fn owner(storage: &Storage) -> Result<Option<String>, storage::ReadError> {
-    match storage.read_bounded(KEY, 1024).await {
+pub async fn owner(storage_client: &StorageClient) -> Result<Option<String>, storage::ReadError> {
+    match storage_client.read_bounded(KEY, 1024).await {
         Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
         Err(storage::ReadError::Storage(error)) if error.is_not_found() => Ok(None),
         Err(error) => Err(error),
@@ -74,9 +74,13 @@ pub async fn owner(storage: &Storage) -> Result<Option<String>, storage::ReadErr
 ///
 /// # Errors
 /// Returns storage failures or a conflict if the inspected lock changed.
-pub async fn unlock(storage: &Storage) -> Result<(), storage::Error> {
-    match storage.properties(KEY).await {
-        Ok(properties) => storage.delete_if_matches(KEY, &properties.etag).await,
+pub async fn unlock(storage_client: &StorageClient) -> Result<(), storage::Error> {
+    match storage_client.properties(KEY).await {
+        Ok(properties) => {
+            storage_client
+                .delete_if_matches(KEY, &properties.etag)
+                .await
+        }
         Err(error) if error.is_not_found() => Ok(()),
         Err(error) => Err(error),
     }

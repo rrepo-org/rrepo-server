@@ -12,9 +12,9 @@ use futures_util::{Stream, TryStreamExt};
 pub use azure::azure_client;
 pub use s3::s3_client;
 
-/// A configured backend, bound to one bucket or blob container.
+/// A configured storage client, bound to one bucket or blob container.
 #[derive(Clone)]
-pub enum Storage {
+pub enum StorageClient {
     /// Azure Blob Storage.
     Azure(Arc<azure_storage_blob::BlobContainerClient>),
     /// Amazon S3 or an S3-compatible endpoint.
@@ -62,7 +62,7 @@ impl Error {
     }
 }
 
-impl Storage {
+impl StorageClient {
     /// Deletes an object; an already absent object is a successful no-op.
     ///
     /// # Errors

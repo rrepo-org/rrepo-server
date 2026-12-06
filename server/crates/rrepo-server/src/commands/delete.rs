@@ -24,12 +24,12 @@ pub(crate) async fn run(
                 "delete requires a package name and version".into(),
             ));
         }
-        let storage = connect(repository_config).await?;
+        let storage_client = connect(repository_config).await?;
 
         let packages = if let (Some(package), Some(version)) = (package, version) {
             vec![(package, version)]
         } else {
-            let choices = repository::delete::choices(&storage).await?;
+            let choices = repository::delete::choices(&storage_client).await?;
             if choices.is_empty() {
                 cliclack::log::info("Repository has no packages to delete.")?;
                 return Ok(());
@@ -57,7 +57,7 @@ pub(crate) async fn run(
         if let Some(progress) = progress {
             progress.start("Waiting for repository writer lock");
         }
-        let count = repository::delete::delete(&storage, &packages, progress).await?;
+        let count = repository::delete::delete(&storage_client, &packages, progress).await?;
         if let Some(progress) = progress {
             progress.stop(format!(
                 "Archives deleted: {count}; affected indexes rebuilt."

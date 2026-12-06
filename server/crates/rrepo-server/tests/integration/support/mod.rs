@@ -4,7 +4,7 @@ mod s3;
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 
 use reqwest::Client;
-use rrepo_server::storage::Storage;
+use rrepo_server::storage::StorageClient;
 use sha2::{Digest, Sha256};
 use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt,
@@ -21,7 +21,7 @@ pub enum Backend {
 }
 
 pub struct Fixture {
-    pub storage: Storage,
+    pub storage_client: StorageClient,
     environment: BTreeMap<String, String>,
     _emulator: ContainerAsync<GenericImage>,
     _identity: Option<Identity>,
@@ -176,23 +176,26 @@ impl Fixture {
 
     pub async fn snapshot(&self) -> TestResult<BTreeMap<String, String>> {
         let mut snapshot = BTreeMap::new();
-        for key in self.storage.list_keys("").await? {
-            let properties = self.storage.properties(&key).await?;
+        for key in self.storage_client.list_keys("").await? {
+            let properties = self.storage_client.properties(&key).await?;
             snapshot.insert(key, properties.etag);
         }
         Ok(snapshot)
     }
 
     pub async fn read(&self, key: &str) -> TestResult<Vec<u8>> {
-        Ok(self.storage.read_bounded(key, 256 * 1024 * 1024).await?)
+        Ok(self
+            .storage_client
+            .read_bounded(key, 256 * 1024 * 1024)
+            .await?)
     }
 
     pub async fn delete(&self, key: &str) -> TestResult {
-        match &self.storage {
-            Storage::Azure(client) => {
+        match &self.storage_client {
+            StorageClient::Azure(client) => {
                 client.blob_client(key).delete(None).await?;
             }
-            Storage::S3 { client, bucket } => {
+            StorageClient::S3 { client, bucket } => {
                 client
                     .delete_object()
                     .bucket(bucket)

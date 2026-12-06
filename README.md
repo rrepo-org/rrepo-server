@@ -15,8 +15,10 @@ form, and private TOML history handling. Saved settings deserialize independentl
 of Clap arguments. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
-and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
-and `s3.rs`. Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
+and HTTP errors. `storage/` provides the concrete Azure/S3 `StorageClient` enum,
+with SDK-specific I/O in `azure.rs` and `s3.rs`. Settings are named
+`repository_config`; configured backend clients are named `storage_client`.
+Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
 handles writer coordination. `repository/upload.rs` and `repository/delete.rs`
 implement mutations; `commands/upload.rs` and `commands/delete.rs` collect CLI input.
 `metadata.rs` interprets binary target metadata. Object-key rules live in `layout.rs`, with metadata

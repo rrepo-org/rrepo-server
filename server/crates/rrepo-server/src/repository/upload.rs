@@ -14,7 +14,7 @@ use super::{
     metadata,
     rebuild::{self, MAX_ARCHIVE},
 };
-use crate::storage::Storage;
+use crate::storage::StorageClient;
 
 /// Kind of package archive requested for upload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -107,7 +107,7 @@ fn read_archive(path: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
 /// Existing destinations require `force`. A failure after publication begins
 /// retains the lock and reports that the operation may be partially applied.
 pub async fn upload(
-    storage: &Storage,
+    storage_client: &StorageClient,
     inputs: &[Upload],
     force: bool,
     progress: Option<&cliclack::ProgressBar>,
@@ -123,18 +123,18 @@ pub async fn upload(
         progress.set_length(inputs.len() as u64 + 1);
         progress.set_message("Waiting for repository writer lock");
     }
-    let lock = WriteLock::acquire(storage).await?;
+    let lock = WriteLock::acquire(storage_client).await?;
     if let Some(progress) = progress {
         progress.set_message("Checking upload destinations");
     }
-    if let Err(error) = check_destinations(storage, &keys, force).await {
-        lock.release(storage).await?;
+    if let Err(error) = check_destinations(storage_client, &keys, force).await {
+        lock.release(storage_client).await?;
         return Err(error);
     }
-    let result = upload_locked(storage, inputs, progress).await;
+    let result = upload_locked(storage_client, inputs, progress).await;
     match result {
         Ok(count) => {
-            lock.release(storage).await?;
+            lock.release(storage_client).await?;
             if let Some(progress) = progress {
                 progress.inc(1);
             }
@@ -145,7 +145,7 @@ pub async fn upload(
 }
 
 async fn check_destinations(
-    storage: &Storage,
+    storage_client: &StorageClient,
     keys: &BTreeSet<String>,
     force: bool,
 ) -> Result<(), Error> {
@@ -153,7 +153,7 @@ async fn check_destinations(
         return Ok(());
     }
     for key in keys {
-        match storage.properties(key).await {
+        match storage_client.properties(key).await {
             Ok(_) => return Err(Error::Exists(key.clone())),
             Err(error) if error.is_not_found() => {}
             Err(error) => return Err(error.into()),
@@ -167,7 +167,7 @@ async fn check_destinations(
     reason = "Repository object keys and archive extensions are case-sensitive"
 )]
 async fn upload_locked(
-    storage: &Storage,
+    storage_client: &StorageClient,
     inputs: &[Upload],
     progress: Option<&cliclack::ProgressBar>,
 ) -> Result<usize, Error> {
@@ -188,11 +188,11 @@ async fn upload_locked(
         } else {
             "application/gzip"
         };
-        storage
+        storage_client
             .write(&key, archive, content_type)
             .await
             .map_err(Error::Publish)?;
-        storage
+        storage_client
             .write(
                 &input.artifact.description_key(),
                 description,
@@ -210,6 +210,6 @@ async fn upload_locked(
     if let Some(progress) = progress {
         progress.set_message("Rebuilding affected indexes and releasing writer lock");
     }
-    rebuild::refresh(storage, &targets, false).await?;
+    rebuild::refresh(storage_client, &targets, false).await?;
     Ok(inputs.len())
 }

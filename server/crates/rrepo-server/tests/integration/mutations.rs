@@ -19,7 +19,7 @@ async fn azure_deletes_selected_package_versions_together() -> TestResult {
     let fixture = Fixture::start(Backend::Azure).await?;
     for &(file, digest, key, _) in SOURCES {
         fixture
-            .storage
+            .storage_client
             .write(key, fixture_bytes(file, digest)?, "application/gzip")
             .await?;
     }
@@ -28,7 +28,7 @@ async fn azure_deletes_selected_package_versions_together() -> TestResult {
         .find(|row| row.3.contains("/azidentity/1.2.0/"))
         .unwrap();
     fixture
-        .storage
+        .storage_client
         .write(
             binary_key,
             fixture_bytes(file, digest)?,
@@ -43,7 +43,7 @@ async fn azure_deletes_selected_package_versions_together() -> TestResult {
         ("azidentity".into(), "1.2.0".parse()?),
     ];
     assert_eq!(
-        rrepo_server::repository::delete::delete(&fixture.storage, &selected, None).await?,
+        rrepo_server::repository::delete::delete(&fixture.storage_client, &selected, None).await?,
         3
     );
 
@@ -66,7 +66,7 @@ async fn azure_deletes_selected_package_versions_together() -> TestResult {
         (prefix.into(), Vec::new()),
     ]);
     check_indexes(&fixture, &indexes).await?;
-    assert!(lock::owner(&fixture.storage).await?.is_none());
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
     Ok(())
 }
 
@@ -148,7 +148,7 @@ async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
         }
         // After the second deletion, R 4.6 binary indexes must be empty.
         check_indexes(&fixture, &indexes).await?;
-        assert!(lock::owner(&fixture.storage).await?.is_none());
+        assert!(lock::owner(&fixture.storage_client).await?.is_none());
     }
     let before = fixture.snapshot().await?;
     run(&cli, &["delete", "azidentity", "1.2.0"], true).await?;
@@ -187,7 +187,7 @@ async fn run_after_unlock(
     cli: &ContainerAsync<GenericImage>,
     args: &[&str],
 ) -> TestResult {
-    let held = WriteLock::acquire(&fixture.storage).await?;
+    let held = WriteLock::acquire(&fixture.storage_client).await?;
     let before = fixture.snapshot().await?;
     let mut command = vec!["rrepo-server"];
     command.extend_from_slice(args);
@@ -204,7 +204,7 @@ async fn run_after_unlock(
         fixture.snapshot().await?,
         "waiting command must not publish"
     );
-    held.release(&fixture.storage).await?;
+    held.release(&fixture.storage_client).await?;
     let stdout = timeout(Duration::from_secs(90), output.stdout_to_vec()).await??;
     let stderr = output.stderr_to_vec().await?;
     assert_eq!(
@@ -214,7 +214,7 @@ async fn run_after_unlock(
         String::from_utf8_lossy(&stdout),
         String::from_utf8_lossy(&stderr)
     );
-    assert!(lock::owner(&fixture.storage).await?.is_none());
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
     Ok(())
 }
 
@@ -253,7 +253,7 @@ async fn check_invalid_inputs(fixture: &Fixture, cli: &ContainerAsync<GenericIma
     // Extra files are rejected before publishing anything.
     let error = run(cli, &["upload", &source, "/fixtures/README.md"], false).await?;
     assert!(!error.is_empty());
-    assert!(fixture.storage.list_keys("").await?.is_empty());
+    assert!(fixture.storage_client.list_keys("").await?.is_empty());
     Ok(())
 }
 
@@ -287,7 +287,7 @@ async fn check_uploaded(fixture: &Fixture) -> TestResult<BTreeMap<String, Vec<St
             .push(filename.into());
     }
     assert_eq!(
-        fixture.storage.list_keys("packages/").await?.len(),
+        fixture.storage_client.list_keys("packages/").await?.len(),
         2 * (SOURCES.len() + BINARIES.len())
     );
     Ok(indexes)
@@ -320,11 +320,11 @@ async fn check_replacement(fixture: &Fixture, cli: &ContainerAsync<GenericImage>
     let description = fixture.read(description_key).await?;
     // Force must replace the bytes and sidecar, not just report success.
     fixture
-        .storage
+        .storage_client
         .write(key, b"old archive".to_vec(), "application/gzip")
         .await?;
     fixture
-        .storage
+        .storage_client
         .write(description_key, b"old description".to_vec(), "text/plain")
         .await?;
     let before = fixture.snapshot().await?;
@@ -346,6 +346,6 @@ async fn check_replacement(fixture: &Fixture, cli: &ContainerAsync<GenericImage>
             assert_eq!(after.get(object), Some(etag), "{object} should not change");
         }
     }
-    assert!(lock::owner(&fixture.storage).await?.is_none());
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
     Ok(())
 }

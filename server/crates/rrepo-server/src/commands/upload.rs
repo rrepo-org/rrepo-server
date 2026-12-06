@@ -30,9 +30,9 @@ pub(crate) async fn run(
         if let Some(progress) = progress {
             progress.start("Connecting to repository");
         }
-        let storage = connect(repository_config).await?;
+        let storage_client = connect(repository_config).await?;
 
-        let count = repository::upload::upload(&storage, &inputs, force, progress).await?;
+        let count = repository::upload::upload(&storage_client, &inputs, force, progress).await?;
         if let Some(progress) = progress {
             progress.stop(format!(
                 "Archives uploaded: {count}; affected indexes rebuilt."

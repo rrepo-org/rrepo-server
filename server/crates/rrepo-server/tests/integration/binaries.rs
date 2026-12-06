@@ -21,9 +21,9 @@ async fn s3() -> TestResult {
 }
 
 async fn check_binaries(backend: &BackendFixture) -> TestResult {
-    let container = &backend.storage;
+    let storage_client = &backend.storage_client;
     assert_eq!(BINARIES.len(), 17);
-    let indexes = seed_archives(container).await?;
+    let indexes = seed_archives(storage_client).await?;
     let server = backend.serve().await?;
     let http = &server.http;
     let base = &server.base;
@@ -36,7 +36,7 @@ async fn check_binaries(backend: &BackendFixture) -> TestResult {
             StatusCode::NOT_FOUND
         );
     }
-    check_indexes(container, http, base, indexes).await?;
+    check_indexes(storage_client, http, base, indexes).await?;
     for &(file, sha256, _, key, contrib, _) in BINARIES {
         let bytes = fixture_bytes(file, sha256)?;
         let filename = file.rsplit('/').next().unwrap();
@@ -55,10 +55,12 @@ async fn check_binaries(backend: &BackendFixture) -> TestResult {
     Ok(())
 }
 
-async fn seed_archives(container: &rrepo_server::storage::Storage) -> TestResult<Indexes> {
+async fn seed_archives(
+    storage_client: &rrepo_server::storage::StorageClient,
+) -> TestResult<Indexes> {
     let mut indexes: Indexes = BTreeMap::new();
     for &(file, sha256, description_sha256, key, contrib, index_prefix) in BINARIES {
-        container
+        storage_client
             .write(key, fixture_bytes(file, sha256)?, content_type(file))
             .await?;
         let bytes = fixture_bytes(&format!("{file}.DESCRIPTION"), description_sha256)?;
@@ -82,7 +84,7 @@ async fn seed_archives(container: &rrepo_server::storage::Storage) -> TestResult
 }
 
 async fn check_indexes(
-    container: &rrepo_server::storage::Storage,
+    storage_client: &rrepo_server::storage::StorageClient,
     http: &Client,
     base: &str,
     indexes: Indexes,
@@ -96,7 +98,7 @@ async fn check_indexes(
             ("PACKAGES", text.into_bytes(), "text/plain; charset=utf-8"),
             ("PACKAGES.gz", encoder.finish()?, "application/gzip"),
         ] {
-            container
+            storage_client
                 .write(&format!("{prefix}/{filename}"), bytes.clone(), content_type)
                 .await?;
             assert_download(

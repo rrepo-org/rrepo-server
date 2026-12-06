@@ -8,8 +8,8 @@ pub(crate) async fn run(
     let repository_config = repository_config.ok_or_else(|| {
         Error::InputRequired("serve requires explicit connection settings".into())
     })?;
-    let container = repository_config.connect().await?;
-    container.check_access().await?;
+    let storage_client = repository_config.connect().await?;
+    storage_client.check_access().await?;
     let listener = TcpListener::bind(listen).await?;
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -23,7 +23,7 @@ pub(crate) async fn run(
         let _ = tokio::signal::ctrl_c().await;
     };
     tracing::info!(address = %listener.local_addr()?, bucket = repository_config.bucket(), "serving read-only blobs");
-    axum::serve(listener, rrepo_server::router(container))
+    axum::serve(listener, rrepo_server::router(storage_client))
         .with_graceful_shutdown(shutdown)
         .await?;
     Ok(())

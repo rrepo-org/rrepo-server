@@ -3,7 +3,7 @@
 mod archive;
 mod index;
 
-use crate::storage::Storage;
+use crate::storage::StorageClient;
 use axum::{
     Router,
     body::Body,
@@ -14,14 +14,14 @@ use axum::{
 
 use crate::storage;
 
-/// Builds source, binary, and index routes for an existing container.
+/// Builds source, binary, and index routes for a configured storage client.
 /// All repository routes support GET and HEAD. No raw blob route is exposed.
-pub fn router(container: Storage) -> Router {
+pub fn router(storage_client: StorageClient) -> Router {
     Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
         .merge(archive::routes())
         .merge(index::routes())
-        .with_state(container)
+        .with_state(storage_client)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -51,16 +51,16 @@ impl IntoResponse for ReadError {
 }
 
 async fn blob_response(
-    container: &Storage,
+    storage_client: &StorageClient,
     key: &str,
     method: Method,
 ) -> Result<Response, ReadError> {
-    let properties = container.properties(key).await?;
+    let properties = storage_client.properties(key).await?;
     let etag = properties.etag;
     let body = if method == Method::HEAD || properties.content_length == 0 {
         Body::empty()
     } else {
-        Body::from_stream(container.download(key, etag.clone()).await?)
+        Body::from_stream(storage_client.download(key, etag.clone()).await?)
     };
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, properties.content_type)

@@ -1,10 +1,14 @@
 use aws_sdk_s3::{Client, error::SdkError, primitives::ByteStream};
 use futures_util::stream;
 
-use super::{Download, Error, Properties, Storage};
+use super::{Download, Error, Properties, StorageClient};
 
 /// Connects using the AWS SDK's credential and region provider chains.
-pub async fn s3_client(bucket: String, endpoint: Option<&str>, force_path_style: bool) -> Storage {
+pub async fn s3_client(
+    bucket: String,
+    endpoint: Option<&str>,
+    force_path_style: bool,
+) -> StorageClient {
     let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
         .load()
         .await;
@@ -12,7 +16,7 @@ pub async fn s3_client(bucket: String, endpoint: Option<&str>, force_path_style:
     if let Some(endpoint) = endpoint {
         config = config.endpoint_url(endpoint);
     }
-    Storage::S3 {
+    StorageClient::S3 {
         client: Client::from_conf(config.build()),
         bucket,
     }

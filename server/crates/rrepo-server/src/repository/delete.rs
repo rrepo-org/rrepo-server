@@ -5,15 +5,15 @@ use std::collections::BTreeSet;
 use r_metadata::Version;
 
 use super::{Error, layout::Artifact, lock::WriteLock, rebuild};
-use crate::storage::Storage;
+use crate::storage::StorageClient;
 
 /// Lists package/version pairs for interactive selection without acquiring a lock.
 ///
 /// # Errors
 /// Returns storage failures and invalid repository paths.
-pub async fn choices(storage: &Storage) -> Result<Vec<(String, Version)>, Error> {
+pub async fn choices(storage_client: &StorageClient) -> Result<Vec<(String, Version)>, Error> {
     let mut packages = BTreeSet::new();
-    for key in storage.list_keys("packages/").await? {
+    for key in storage_client.list_keys("packages/").await? {
         if rebuild::is_archive(&key) {
             let artifact = Artifact::parse(&key)?;
             packages.insert((artifact.package().to_owned(), artifact.version().clone()));
@@ -29,21 +29,21 @@ pub async fn choices(storage: &Storage) -> Result<Vec<(String, Version)>, Error>
 /// # Errors
 /// Publication failure retains the writer lock for recovery.
 pub async fn delete(
-    storage: &Storage,
+    storage_client: &StorageClient,
     packages: &[(String, Version)],
     progress: Option<&cliclack::ProgressBar>,
 ) -> Result<usize, Error> {
     if packages.is_empty() {
         return Ok(0);
     }
-    let lock = WriteLock::acquire(storage).await?;
+    let lock = WriteLock::acquire(storage_client).await?;
     if let Some(progress) = progress {
         progress.set_message("Finding matching archives");
     }
     // Select under the lock so concurrent publishers cannot change the matching set.
     let selected = async {
         let mut artifacts = Vec::new();
-        for key in storage.list_keys("packages/").await? {
+        for key in storage_client.list_keys("packages/").await? {
             if rebuild::is_archive(&key) {
                 let artifact = Artifact::parse(&key)?;
                 if packages.iter().any(|(package, version)| {
@@ -59,16 +59,16 @@ pub async fn delete(
     let artifacts = match selected {
         Ok(artifacts) => artifacts,
         Err(error) => {
-            lock.release(storage).await?;
+            lock.release(storage_client).await?;
             return Err(error);
         }
     };
     if let Some(progress) = progress {
         progress.set_length(artifacts.len() as u64 + 1);
     }
-    match delete_locked(storage, &artifacts, progress).await {
+    match delete_locked(storage_client, &artifacts, progress).await {
         Ok(count) => {
-            lock.release(storage).await?;
+            lock.release(storage_client).await?;
             if let Some(progress) = progress {
                 progress.inc(1);
             }
@@ -79,7 +79,7 @@ pub async fn delete(
 }
 
 async fn delete_locked(
-    storage: &Storage,
+    storage_client: &StorageClient,
     artifacts: &[Artifact],
     progress: Option<&cliclack::ProgressBar>,
 ) -> Result<usize, Error> {
@@ -88,11 +88,11 @@ async fn delete_locked(
         if let Some(progress) = progress {
             progress.set_message(format!("Deleting {}", artifact.repository_path()));
         }
-        storage
+        storage_client
             .delete(&artifact.archive_key())
             .await
             .map_err(Error::Publish)?;
-        storage
+        storage_client
             .delete(&artifact.description_key())
             .await
             .map_err(Error::Publish)?;
@@ -106,6 +106,6 @@ async fn delete_locked(
     if let Some(progress) = progress {
         progress.set_message("Rebuilding affected indexes and releasing writer lock");
     }
-    rebuild::refresh(storage, &targets, false).await?;
+    rebuild::refresh(storage_client, &targets, false).await?;
     Ok(artifacts.len())
 }

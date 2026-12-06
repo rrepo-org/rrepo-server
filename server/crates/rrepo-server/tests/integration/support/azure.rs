@@ -9,7 +9,7 @@ use azure_core::{
 use azure_storage_blob::{BlobContainerClient, BlobContainerClientOptions};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, KeyUsagePurpose};
-use rrepo_server::storage::Storage;
+use rrepo_server::storage::StorageClient;
 use serde_json::json;
 use testcontainers::{
     GenericImage, ImageExt,
@@ -158,7 +158,7 @@ pub(super) async fn start() -> TestResult<Fixture> {
         ("IDENTITY_HEADER".into(), "fixture-identity".into()),
     ]);
     Ok(Fixture {
-        storage: Storage::Azure(Arc::new(client)),
+        storage_client: StorageClient::Azure(Arc::new(client)),
         environment,
         _emulator: emulator,
         _identity: Some(identity),

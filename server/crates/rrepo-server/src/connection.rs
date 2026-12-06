@@ -7,7 +7,7 @@ use std::{
 
 use clap::ValueEnum;
 use directories::ProjectDirs;
-use rrepo_server::storage::{self, Storage};
+use rrepo_server::storage::{self, StorageClient};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use url::Url;
 
@@ -55,7 +55,7 @@ impl RepositoryConfig {
         }
     }
 
-    pub(crate) async fn connect(&self) -> Result<Storage, Error> {
+    pub(crate) async fn connect(&self) -> Result<StorageClient, Error> {
         match self {
             Self::Azure {
                 account,
@@ -136,9 +136,11 @@ fn read(path: &Path) -> Result<History, Error> {
     Ok(history)
 }
 
-pub(crate) fn resolve(connection: Option<RepositoryConfig>) -> Result<RepositoryConfig, Error> {
-    if let Some(connection) = connection {
-        return Ok(connection);
+pub(crate) fn resolve(
+    repository_config: Option<RepositoryConfig>,
+) -> Result<RepositoryConfig, Error> {
+    if let Some(repository_config) = repository_config {
+        return Ok(repository_config);
     }
     if !interactive() {
         return Err(Error::InputRequired(
@@ -151,10 +153,10 @@ pub(crate) fn resolve(connection: Option<RepositoryConfig>) -> Result<Repository
         let mut select = cliclack::select("Which repository?")
             .filter_mode()
             .max_rows(10);
-        for (index, connection) in history.connections.iter().enumerate() {
+        for (index, repository_config) in history.connections.iter().enumerate() {
             select = select.item(
                 Some(index),
-                label(connection),
+                label(repository_config),
                 if index == 0 { "last used" } else { "" },
             );
         }
@@ -165,8 +167,8 @@ pub(crate) fn resolve(connection: Option<RepositoryConfig>) -> Result<Repository
     prompt()
 }
 
-fn label(connection: &RepositoryConfig) -> String {
-    let (label, endpoint) = match connection {
+fn label(repository_config: &RepositoryConfig) -> String {
+    let (label, endpoint) = match repository_config {
         RepositoryConfig::Azure {
             account,
             bucket,
@@ -250,11 +252,11 @@ fn prompt_endpoint() -> Result<Option<Url>, Error> {
     }
 }
 
-fn remember(mut connection: RepositoryConfig) -> Result<(), Error> {
+fn remember(mut repository_config: RepositoryConfig) -> Result<(), Error> {
     if let RepositoryConfig::Azure {
         ca_cert: Some(cert),
         ..
-    } = &mut connection
+    } = &mut repository_config
     {
         *cert = std::fs::canonicalize(&*cert)?;
     }
@@ -262,8 +264,8 @@ fn remember(mut connection: RepositoryConfig) -> Result<(), Error> {
     let mut history = read(&path)?;
     history
         .connections
-        .retain(|previous| previous != &connection);
-    history.connections.insert(0, connection);
+        .retain(|previous| previous != &repository_config);
+    history.connections.insert(0, repository_config);
     history.connections.truncate(10);
     let text =
         toml::to_string_pretty(&history).map_err(|error| Error::History(error.to_string()))?;
@@ -276,15 +278,15 @@ fn remember(mut connection: RepositoryConfig) -> Result<(), Error> {
 }
 
 /// Connect resolved settings and remember successful interactive connections.
-pub(crate) async fn connect(connection: RepositoryConfig) -> Result<Storage, Error> {
-    let container = connection.connect().await?;
-    container.check_access().await?;
+pub(crate) async fn connect(repository_config: RepositoryConfig) -> Result<StorageClient, Error> {
+    let storage_client = repository_config.connect().await?;
+    storage_client.check_access().await?;
     if interactive()
-        && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
+        && let Err(error) = tokio::task::spawn_blocking(move || remember(repository_config)).await?
     {
         tracing::warn!(%error, "could not save recent connection");
     }
-    Ok(container)
+    Ok(storage_client)
 }
 
 #[cfg(test)]

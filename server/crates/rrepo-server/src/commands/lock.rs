@@ -11,9 +11,9 @@ pub(crate) async fn run(repository_config: Option<RepositoryConfig>) -> Result<(
     let result = super::interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        let container = connect(repository_config).await?;
+        let storage_client = connect(repository_config).await?;
 
-        match rrepo_server::repository::lock::owner(&container).await? {
+        match rrepo_server::repository::lock::owner(&storage_client).await? {
             Some(owner) => println!("Writer lock owner: {owner}"),
             None => println!("No writer lock"),
         }

@@ -14,9 +14,9 @@ pub(crate) async fn run(
     let result = super::interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
-        let container = connect(repository_config).await?;
+        let storage_client = connect(repository_config).await?;
 
-        let count = rrepo_server::repository::rebuild(&container, full).await?;
+        let count = rrepo_server::repository::rebuild(&storage_client, full).await?;
         tracing::info!(packages = count, "rebuilt repository indexes");
         Ok(())
     })

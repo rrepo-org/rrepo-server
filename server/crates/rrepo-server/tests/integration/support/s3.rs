@@ -4,7 +4,7 @@ use aws_sdk_s3::{
     Client,
     config::{BehaviorVersion, Credentials, Region},
 };
-use rrepo_server::storage::Storage;
+use rrepo_server::storage::StorageClient;
 use testcontainers::{
     GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor},
@@ -47,7 +47,7 @@ pub(super) async fn start() -> TestResult<Fixture> {
         ("AWS_EC2_METADATA_DISABLED".into(), "true".into()),
     ]);
     Ok(Fixture {
-        storage: Storage::S3 {
+        storage_client: StorageClient::S3 {
             client,
             bucket: bucket.into(),
         },

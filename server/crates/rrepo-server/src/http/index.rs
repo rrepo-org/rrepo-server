@@ -1,4 +1,4 @@
-use crate::storage::Storage;
+use crate::storage::StorageClient;
 use axum::{
     Router,
     extract::{Path, State},
@@ -10,7 +10,7 @@ use axum::{
 use super::{ReadError, blob_response};
 use crate::repository::{IndexFormat, Platform, RSeries, Target};
 
-pub(super) fn routes() -> Router<Storage> {
+pub(super) fn routes() -> Router<StorageClient> {
     Router::new()
         .route("/src/contrib/PACKAGES", source(IndexFormat::Plain))
         .route("/src/contrib/PACKAGES.gz", source(IndexFormat::Gzip))
@@ -52,44 +52,49 @@ pub(super) fn routes() -> Router<Storage> {
         )
 }
 
-fn source(format: IndexFormat) -> MethodRouter<Storage> {
+fn source(format: IndexFormat) -> MethodRouter<StorageClient> {
     get(
-        move |State(container): State<Storage>, method: Method| async move {
-            response(&container, Target::Source, format, method).await
+        move |State(storage_client): State<StorageClient>, method: Method| async move {
+            response(&storage_client, Target::Source, format, method).await
         },
     )
 }
 
-fn windows(format: IndexFormat) -> MethodRouter<Storage> {
+fn windows(format: IndexFormat) -> MethodRouter<StorageClient> {
     get(
-        move |State(container): State<Storage>, Path(series): Path<String>, method: Method| async move {
+        move |State(storage_client): State<StorageClient>,
+              Path(series): Path<String>,
+              method: Method| async move {
             let target = Target::Windows {
                 r_series: RSeries::parse(&series).ok_or(ReadError::NotFound)?,
             };
-            response(&container, target, format, method).await
+            response(&storage_client, target, format, method).await
         },
     )
 }
 
-fn platform(target: fn(Platform, RSeries) -> Target, format: IndexFormat) -> MethodRouter<Storage> {
+fn platform(
+    target: fn(Platform, RSeries) -> Target,
+    format: IndexFormat,
+) -> MethodRouter<StorageClient> {
     get(
-        move |State(container): State<Storage>,
+        move |State(storage_client): State<StorageClient>,
               Path((platform, series)): Path<(String, String)>,
               method: Method| async move {
             let target = target(
                 Platform::parse(&platform).ok_or(ReadError::NotFound)?,
                 RSeries::parse(&series).ok_or(ReadError::NotFound)?,
             );
-            response(&container, target, format, method).await
+            response(&storage_client, target, format, method).await
         },
     )
 }
 
 async fn response(
-    container: &Storage,
+    storage_client: &StorageClient,
     target: Target,
     format: IndexFormat,
     method: Method,
 ) -> Result<Response, ReadError> {
-    blob_response(container, &target.index_key(format), method).await
+    blob_response(storage_client, &target.index_key(format), method).await
 }

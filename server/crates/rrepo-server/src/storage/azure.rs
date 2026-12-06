@@ -11,7 +11,7 @@ use azure_storage_blob::{
 use futures_util::TryStreamExt;
 use url::Url;
 
-use super::{Download, Error, Properties, Storage};
+use super::{Download, Error, Properties, StorageClient};
 
 /// Connects using process-wide managed identity / Azure CLI authentication.
 /// The endpoint is the storage service URL, including Azurite's account path.
@@ -22,7 +22,7 @@ pub fn azure_client(
     mut endpoint: Url,
     bucket: &str,
     ca_cert: Option<&Path>,
-) -> Result<Storage, Error> {
+) -> Result<StorageClient, Error> {
     endpoint
         .path_segments_mut()
         .map_err(|()| Error::new("invalid Azure endpoint"))?
@@ -53,7 +53,7 @@ pub fn azure_client(
     } else {
         None
     };
-    Ok(Storage::Azure(Arc::new(BlobContainerClient::new(
+    Ok(StorageClient::Azure(Arc::new(BlobContainerClient::new(
         endpoint,
         Some(credential),
         options,
