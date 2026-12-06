@@ -5,8 +5,8 @@ use azure_identity::ManagedIdentityCredential;
 use azure_storage_blob::{
     BlobContainerClient, BlobContainerClientOptions,
     models::{
-        BlobClientDownloadOptions, BlobClientGetPropertiesResultHeaders, BlobClientUploadOptions,
-        BlobContainerClientListBlobsOptions,
+        BlobClientDeleteOptions, BlobClientDownloadOptions, BlobClientGetPropertiesResultHeaders,
+        BlobClientUploadOptions, BlobContainerClientListBlobsOptions,
     },
 };
 use futures_util::TryStreamExt;
@@ -146,6 +146,43 @@ pub(super) async fn write(
                 ..Default::default()
             }),
         )
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn create_if_absent(
+    client: &BlobContainerClient,
+    key: &str,
+    bytes: Vec<u8>,
+) -> Result<String, Error> {
+    let response = client
+        .blob_client(key)
+        .upload(
+            bytes::Bytes::from(bytes).into(),
+            Some(BlobClientUploadOptions {
+                if_none_match: Some("*".into()),
+                blob_content_type: Some("text/plain".into()),
+                ..Default::default()
+            }),
+        )
+        .await?;
+    response
+        .etag
+        .map(|etag| etag.to_string())
+        .ok_or_else(|| Error::new("Azure omitted ETag after creating object"))
+}
+
+pub(super) async fn delete_if_matches(
+    client: &BlobContainerClient,
+    key: &str,
+    etag: &str,
+) -> Result<(), Error> {
+    client
+        .blob_client(key)
+        .delete(Some(BlobClientDeleteOptions {
+            if_match: Some(etag.into()),
+            ..Default::default()
+        }))
         .await?;
     Ok(())
 }

@@ -12,9 +12,10 @@ owns startup and command dispatch. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
 and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
-and `s3.rs`. The `repository/` module coordinates
-rebuilds, with object-key rules in `layout.rs` and metadata validation/index
-assembly in `index.rs`. `lib.rs` declares modules and exports the public API.
+and `s3.rs`. Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
+handles writer coordination. Object-key rules live in `layout.rs`, with metadata
+validation and index assembly in `index.rs`. `lib.rs` declares modules and exports
+the public API.
 
 Start the server with one command after setting the storage environment variables:
 
@@ -58,7 +59,8 @@ Configuration and bucket access are checked at startup. Startup does not
 list archives, create buckets, extract descriptions, or rebuild indexes.
 Use `RUST_LOG` to control logging; Ctrl-C or SIGTERM shuts it down gracefully.
 HTTP routes remain read-only and have no HTTP authentication yet. Serving needs
-read access; rebuilding additionally needs list and write access.
+read access; rebuilding additionally needs list and write access, plus delete
+access to the writer lock object.
 
 This replaces the previous Azure-only `--container`, `--account`, and
 `--access-key` options and their environment variables. The endpoint environment
@@ -127,10 +129,12 @@ With the compiled binary on your PATH and storage environment variables set:
 rrepo-server                 # Start the read-only server.
 rrepo-server rebuild         # Rebuild indexes from saved descriptions.
 rrepo-server rebuild --full  # Re-extract descriptions and rebuild indexes.
+rrepo-server lock            # Show the current rebuild lock owner.
+rrepo-server unlock          # Clear the current lock after stopping its writer.
 ```
 
 When using flags instead of environment variables, place storage flags before
-the subcommand. Rebuilding requires storage write access; the HTTP server only
+the subcommand. Rebuilding requires storage write and lock-delete access; the HTTP server only
 reads. Directly seeded source archives need a full rebuild before appearing in indexes.
 Ordinary rebuilding fails if a description is missing or invalid. Orphaned
 sidecars are ignored; an empty repository produces empty indexes.
@@ -138,16 +142,35 @@ sidecars are ignored; an empty repository produces empty indexes.
 All descriptions must validate and agree with archive paths before indexes are
 written. Versions use R's numeric equality, so `1.0` and `1.0.0` are equivalent;
 index entries retain the version spelling and filename from the archive path.
-Full rebuilding preserves unchanged sidecars. It downloads one archive
+Full rebuilding validates and writes each changed DESCRIPTION individually,
+preserving unchanged sidecars. It does not buffer all repaired descriptions.
+If a later archive fails validation, earlier sidecar repairs remain, but the
+previous indexes are retained. Index records are still assembled in memory.
+It downloads one archive
 at a time (up to 256 MiB compressed), reads up to 512 MiB of expanded tar data,
 and limits each DESCRIPTION to 1 MiB. Gzip checksums are verified. No package code
 is executed and no archive files are extracted to disk.
 
-Run one rebuild at a time and pause external archive changes while rebuilding.
-The two index objects are written separately, so a storage failure during
-publication can leave them from different runs; rerun rebuilding to recover.
-Validation failures leave previous indexes intact. Rebuilding is not a bucket
-transaction or a background watcher.
+Both rebuild modes acquire a cooperative writer lock at `.rrepo/write-lock`
+before scanning. Acquisition atomically creates the object only if absent,
+storing a unique UUID for that invocation. Contention waits indefinitely with
+full jitter and exponential backoff (initial ceiling 100 ms, capped at 5 seconds);
+Ctrl-C or SIGTERM cancels the command. Authorization and other non-conflict
+errors are returned after the SDK's own retry policy.
+
+Normal completion and validation/read failures release the acquired lock using
+its original ETag. Cancellation, a crash, or a failed publication request can
+leave a lock behind; there is no expiry or automatic takeover. Stop the previous
+writer and ensure it has no outstanding writes, then use `rrepo-server unlock`
+and rerun rebuilding. No writer ID argument is required. Unlock removes the
+inspected lock conditionally so it cannot delete a replacement created in the
+meantime. Running it with no lock is harmless.
+
+HTTP reads never acquire or inspect the writer lock. The lock coordinates
+rebuilds only; pause external archive mutations while rebuilding. Each
+DESCRIPTION or index is a separate publication, with no multi-object transaction.
+The two index formats can temporarily disagree, and interrupted publication
+requires another rebuild after manual lock recovery.
 
 Rebuild commands currently operate on source packages only. Binary routes serve
 existing archives and indexes; their indexes must be seeded separately. Binary
@@ -169,7 +192,7 @@ cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locke
 Documentation tests run separately because Nextest does not run them.
 
 The integration tests require a running Docker daemon. Tests live in
-`tests/integration/`, grouped into reads, binaries, and rebuilding. Each module
+`tests/integration/`, grouped into reads, binaries, rebuilding, and locking. Each module
 contains its Azure and S3 tests beside their shared assertions. The `support/`
 module handles backend provisioning, subprocesses, and fixture bytes. Environment changes
 are confined to child processes; tests do not alter the runner's credentials.
@@ -183,6 +206,11 @@ are confined to child processes; tests do not alter the runner's credentials.
   actual CLI loads dummy AWS credentials and region through the normal SDK chain.
   This is a legacy, account-free fixture image; current LocalStack distribution
   requirements differ. The fixture checks object operations, not AWS IAM fidelity.
+  This image ignores `If-Match` on deletes, so the S3 stale-release test is
+  explicitly ignored. Azure exercises that protection; S3 still tests lock
+  acquisition, waiting, ordinary release, and manual recovery. Real S3 conditional
+  deletion is not verified by this fixture. See the
+  [LocalStack conditional-delete issue](https://github.com/localstack/localstack/issues/13894).
 
 Testcontainers removes the emulators afterward. Tests check streamed downloads,
 empty/missing files, HEAD requests, rejection of writes, and unavailable raw blob
@@ -190,6 +218,10 @@ routes. The rebuild tests seed four pinned source archives from three
 finccam packages, invoke both rebuild modes, and check restart behavior,
 missing/altered-description recovery, and direct bucket additions/deletions.
 Storage ETags before and after serving verify that startup does not write.
+Locking tests also verify reads continue while a writer holds the lock and
+cancelling a waiter leaves the owner's lock untouched. Full rebuild tests check
+that earlier DESCRIPTION repairs persist if a later archive fails validation,
+while existing indexes remain intact.
 
 The binary tests seed all 17 published archives from the pinned Sentry and
 Azure Identity releases, with explicit per-target indexes. They check exact bytes,

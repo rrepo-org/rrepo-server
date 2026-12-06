@@ -40,6 +40,10 @@ pub(crate) struct Args {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Show the current rebuild lock owner, without acquiring a lock.
+    Lock,
+    /// Clear the current lock. Stop its previous writer before using this command.
+    Unlock,
     /// Regenerate indexes from saved descriptions.
     Rebuild {
         /// Re-extract all descriptions from archives before rebuilding indexes.

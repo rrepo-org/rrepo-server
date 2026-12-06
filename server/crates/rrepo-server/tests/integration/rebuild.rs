@@ -107,6 +107,30 @@ async fn check_rebuild(repo: &Repository) -> TestResult {
     repo.assert_serves(&expected, file, sha256).await?;
     check_repair(repo).await?;
     check_bucket_changes(repo).await?;
+    check_partial_full_rebuild(repo).await?;
+    Ok(())
+}
+
+async fn check_partial_full_rebuild(repo: &Repository) -> TestResult {
+    let (_, _, _, description_key) = SOURCES[2];
+    let description = repo.read(description_key).await?;
+    let index = repo.read("indexes/source/PACKAGES").await?;
+    repo.delete(description_key).await?;
+    // This sorts after the valid packages: their sidecars must be published before it fails.
+    let invalid_key = "packages/source/zzbroken/1.0/zzbroken_1.0.tar.gz";
+    repo.storage
+        .write(invalid_key, b"invalid archive".to_vec(), "application/gzip")
+        .await?;
+    let output = repo.command().args(["rebuild", "--full"]).output().await?;
+    assert!(!output.status.success());
+    assert_eq!(repo.read(description_key).await?, description);
+    assert_eq!(repo.read("indexes/source/PACKAGES").await?, index);
+    assert!(
+        rrepo_server::repository::lock::owner(&repo.storage)
+            .await?
+            .is_none()
+    );
+    repo.delete(invalid_key).await?;
     Ok(())
 }
 

@@ -55,9 +55,35 @@ impl Error {
     pub fn is_not_found(&self) -> bool {
         self.status == Some(404)
     }
+
+    pub(crate) fn is_conflict(&self) -> bool {
+        matches!(self.status, Some(409 | 412))
+    }
 }
 
 impl Storage {
+    /// Creates an object only if no object exists at the key, returning its `ETag`.
+    ///
+    /// # Errors
+    /// Returns a conflict if occupied, or the backend's write failure.
+    pub async fn create_if_absent(&self, key: &str, bytes: Vec<u8>) -> Result<String, Error> {
+        match self {
+            Self::Azure(client) => azure::create_if_absent(client, key, bytes).await,
+            Self::S3 { client, bucket } => s3::create_if_absent(client, bucket, key, bytes).await,
+        }
+    }
+
+    /// Deletes only the object version identified by the supplied `ETag`.
+    ///
+    /// # Errors
+    /// Returns a conflict if the object changed, or the backend's delete failure.
+    pub async fn delete_if_matches(&self, key: &str, etag: &str) -> Result<(), Error> {
+        match self {
+            Self::Azure(client) => azure::delete_if_matches(client, key, etag).await,
+            Self::S3 { client, bucket } => s3::delete_if_matches(client, bucket, key, etag).await,
+        }
+    }
+
     /// Checks access without creating or changing the bucket.
     ///
     /// # Errors

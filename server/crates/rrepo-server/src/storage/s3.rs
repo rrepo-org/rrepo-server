@@ -131,3 +131,40 @@ pub(super) async fn write(
         .map_err(error)?;
     Ok(())
 }
+
+pub(super) async fn create_if_absent(
+    client: &Client,
+    bucket: &str,
+    key: &str,
+    bytes: Vec<u8>,
+) -> Result<String, Error> {
+    client
+        .put_object()
+        .bucket(bucket)
+        .key(key)
+        .body(ByteStream::from(bytes))
+        .content_type("text/plain")
+        .if_none_match("*")
+        .send()
+        .await
+        .map_err(error)?
+        .e_tag
+        .ok_or_else(|| Error::new("S3 omitted ETag after creating object"))
+}
+
+pub(super) async fn delete_if_matches(
+    client: &Client,
+    bucket: &str,
+    key: &str,
+    etag: &str,
+) -> Result<(), Error> {
+    client
+        .delete_object()
+        .bucket(bucket)
+        .key(key)
+        .if_match(etag)
+        .send()
+        .await
+        .map_err(error)?;
+    Ok(())
+}

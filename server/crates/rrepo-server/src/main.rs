@@ -12,6 +12,10 @@ use cli::{Args, Command};
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)]
+    Read(#[from] storage::ReadError),
+    #[error("rebuild cancelled; inspect the writer lock before restarting")]
+    Cancelled,
+    #[error(transparent)]
     Rebuild(#[from] rrepo_server::repository::RebuildError),
     #[error(transparent)]
     Configuration(#[from] cli::ConfigError),
@@ -33,11 +37,13 @@ async fn main() -> ExitCode {
     let result = match &args.command {
         None => serve(&args).await,
         Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
+        Some(Command::Lock) => show_lock(&args).await,
+        Some(Command::Unlock) => unlock(&args).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tracing::error!(%error, "startup or server failure");
+            tracing::error!(%error, "command failed");
             ExitCode::FAILURE
         }
     }
@@ -52,8 +58,30 @@ async fn connect(args: &Args) -> Result<Storage, Error> {
 
 async fn rebuild(args: &Args, full: bool) -> Result<(), Error> {
     let container = connect(args).await?;
-    let count = rrepo_server::repository::rebuild(&container, full).await?;
+    let count = tokio::select! {
+        result = rrepo_server::repository::rebuild(&container, full) => result?,
+        signal = tokio::signal::ctrl_c() => {
+            signal?;
+            return Err(Error::Cancelled);
+        }
+    };
     tracing::info!(packages = count, "rebuilt source repository index");
+    Ok(())
+}
+
+async fn show_lock(args: &Args) -> Result<(), Error> {
+    let container = connect(args).await?;
+    match rrepo_server::repository::lock::owner(&container).await? {
+        Some(owner) => println!("Rebuild lock owner: {owner}"),
+        None => println!("No rebuild lock"),
+    }
+    Ok(())
+}
+
+async fn unlock(args: &Args) -> Result<(), Error> {
+    let container = connect(args).await?;
+    rrepo_server::repository::lock::unlock(&container).await?;
+    tracing::info!("rebuild lock cleared");
     Ok(())
 }
 

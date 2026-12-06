@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["crates/r-archive", "crates/rrepo-server"]
 
+[workspace.dependencies]
+r-archive = { path = "crates/r-archive" }
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.88"

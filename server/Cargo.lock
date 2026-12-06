@@ -3136,6 +3136,7 @@ dependencies = [
  "r-description-parser",
  "r-metadata",
  "r-packages-parser",
+ "rand 0.9.5",
  "rcgen",
  "reqwest",
  "serde_json",
@@ -3147,6 +3148,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
 ]
 
 [[package]]
