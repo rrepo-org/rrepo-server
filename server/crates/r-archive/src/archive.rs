@@ -72,6 +72,11 @@ struct ManifestEntry {
 /// resource limits, and the expected top-level package name. This does not
 /// validate DESCRIPTION metadata, version, or platform compatibility.
 /// The destination should be a fresh staging directory; failures may leave files.
+///
+/// # Errors
+///
+/// Returns an error for unsupported formats, invalid archives, exceeded limits,
+/// unexpected package roots, or filesystem failures.
 pub fn extract_binary(
     artifact: &BinaryArtifact,
     destination: &Path,
@@ -110,11 +115,11 @@ fn extract_zip(
         let path = entry
             .enclosed_name()
             .ok_or_else(|| Error::InvalidArchive(format!("unsafe ZIP path {}", entry.name())))?
-            .to_owned();
+            .clone();
         let mode = entry.unix_mode();
         let kind = if entry.is_dir() {
             Kind::Directory
-        } else if mode.is_some_and(|value| value & 0o170000 == 0o120000) {
+        } else if mode.is_some_and(|value| value & 0o170_000 == 0o120_000) {
             Kind::Symlink
         } else {
             Kind::File
@@ -361,6 +366,15 @@ fn validate_manifest(
         ));
     }
 
+    validate_manifest_links(manifest, expected, limits, &paths)
+}
+
+fn validate_manifest_links(
+    manifest: &[ManifestEntry],
+    expected: &ExpectedPackage,
+    limits: &ArchiveLimits,
+    paths: &BTreeMap<PathBuf, Kind>,
+) -> Result<()> {
     for entry in manifest {
         for ancestor in entry.path.ancestors().skip(1) {
             if ancestor.as_os_str().is_empty() {
@@ -580,7 +594,9 @@ impl<R: Read> Read for ReadLimit<R> {
                 )),
             };
         }
-        let wanted = self.remaining.min(output.len() as u64) as usize;
+        let wanted = usize::try_from(self.remaining)
+            .unwrap_or(output.len())
+            .min(output.len());
         let count = self.inner.read(&mut output[..wanted])?;
         self.remaining -= count as u64;
         Ok(count)

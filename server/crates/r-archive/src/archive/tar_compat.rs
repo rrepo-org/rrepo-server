@@ -85,7 +85,9 @@ impl<R: Read> Read for LinkSizeFix<R> {
             return Ok(count);
         }
         if self.data_remaining != 0 {
-            let wanted = self.data_remaining.min(output.len() as u64) as usize;
+            let wanted = usize::try_from(self.data_remaining)
+                .unwrap_or(output.len())
+                .min(output.len());
             let count = self.inner.read(&mut output[..wanted])?;
             self.data_remaining -= count as u64;
             self.eof |= count == 0;

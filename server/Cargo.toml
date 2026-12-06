@@ -7,3 +7,6 @@ edition = "2024"
 rust-version = "1.88"
 publish = false
 
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }

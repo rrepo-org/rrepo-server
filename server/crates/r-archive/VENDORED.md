@@ -17,9 +17,12 @@ Local changes:
 - Add a library entry point; create the package with `cargo new` and configure
   dependencies with `cargo add`.
 - Preserve the upstream inline tests.
+- Enable workspace Clippy pedantic checks. Apply literal/clone cleanups,
+  checked read-size conversions, extraction error documentation, and move
+  link validation into a helper without changing its checks.
 
-The extraction algorithm and tar link-size compatibility implementation are
-unchanged. This is currently file-based extraction, not a streaming DESCRIPTION
+The extraction behavior and tar link-size compatibility are preserved.
+This is currently file-based extraction, not a streaming DESCRIPTION
 API. Only the expected package name is checked by the archive layer; the retained
 version and platform fields are not validated here.
 
