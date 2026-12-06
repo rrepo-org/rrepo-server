@@ -1,85 +1,23 @@
-use std::{net::SocketAddr, process::ExitCode};
+mod cli;
 
-use azure_core::Url;
-use azure_storage::{CloudLocation, StorageCredentials};
-use azure_storage_blobs::prelude::{ClientBuilder, ContainerClient};
-use clap::{Parser, Subcommand};
+use std::process::ExitCode;
+
+use clap::Parser;
+use rrepo_server::storage;
 use tokio::net::TcpListener;
 
-#[derive(Parser)]
-#[command(version, about = "Bucket-backed R source repository")]
-struct Args {
-    #[command(subcommand)]
-    command: Option<Command>,
-    /// Address on which to serve HTTP.
-    #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
-    listen: SocketAddr,
-    /// Blob service URL, including the account path when using Azurite.
-    #[arg(long, env = "RREPO_BLOB_ENDPOINT")]
-    endpoint: Url,
-    /// Existing blob container to expose.
-    #[arg(long, env = "RREPO_CONTAINER")]
-    container: String,
-    /// Storage account name.
-    #[arg(long, env = "RREPO_STORAGE_ACCOUNT")]
-    account: String,
-    /// Storage account key.
-    #[arg(long, env = "RREPO_STORAGE_KEY", hide_env_values = true)]
-    access_key: String,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Regenerate indexes from saved descriptions.
-    Rebuild {
-        /// Re-extract all descriptions from archives before rebuilding indexes.
-        #[arg(long)]
-        full: bool,
-    },
-}
+use cli::{Args, Command};
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)]
     Rebuild(#[from] rrepo_server::repository::RebuildError),
-    #[error("invalid configuration: {0}")]
-    Configuration(&'static str),
+    #[error(transparent)]
+    Configuration(#[from] cli::ConfigError),
     #[error("cannot read configured blob container: {0}")]
     Storage(#[from] azure_core::Error),
     #[error("server I/O failed: {0}")]
     Io(#[from] std::io::Error),
-}
-
-impl Args {
-    fn container_client(&self) -> Result<ContainerClient, Error> {
-        if !matches!(self.endpoint.scheme(), "http" | "https")
-            || self.endpoint.host_str().is_none()
-            || !self.endpoint.username().is_empty()
-            || self.endpoint.password().is_some()
-            || self.endpoint.query().is_some()
-            || self.endpoint.fragment().is_some()
-        {
-            return Err(Error::Configuration(
-                "endpoint must be an HTTP(S) URL without credentials, query, or fragment",
-            ));
-        }
-        if self.account.trim().is_empty()
-            || self.container.trim().is_empty()
-            || self.access_key.trim().is_empty()
-        {
-            return Err(Error::Configuration(
-                "account, container, and key must not be empty",
-            ));
-        }
-        Ok(ClientBuilder::with_location(
-            CloudLocation::Custom {
-                account: self.account.clone(),
-                uri: self.endpoint.to_string(),
-            },
-            StorageCredentials::access_key(self.account.clone(), self.access_key.clone()),
-        )
-        .container_client(&self.container))
-    }
 }
 
 #[tokio::main]
@@ -101,9 +39,15 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> Result<(), Error> {
-    let container = args.container_client()?;
+    args.validate()?;
+    let container = storage::container_client(
+        &args.endpoint,
+        &args.account,
+        &args.access_key,
+        &args.container,
+    );
     // Validate access without creating the container or writing any blobs.
-    container.get_properties().await?;
+    storage::check_access(&container).await?;
     if let Some(Command::Rebuild { full }) = args.command {
         let count = rrepo_server::repository::rebuild(&container, full).await?;
         tracing::info!(packages = count, "rebuilt source repository index");

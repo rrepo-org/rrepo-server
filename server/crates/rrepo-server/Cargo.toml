@@ -13,6 +13,7 @@ axum = "0.8"
 azure_core = "0.21"
 azure_storage = "0.21"
 azure_storage_blobs = "0.21"
+bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 futures-util = "0.3"

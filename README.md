@@ -7,6 +7,12 @@ The Rust workspace lives in `server/`. It currently contains:
 - `r-archive`: archive handling vendored from rrepo-org/r-package-installer.
 - `rrepo-server`: an Axum server for source repositories, with explicit index rebuilding.
 
+Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
+owns startup and command dispatch. `http.rs` handles routes and HTTP responses,
+and `storage.rs` handles Azure blob I/O. The `repository/` module coordinates
+rebuilds, with object-key rules in `layout.rs` and metadata validation/index
+assembly in `index.rs`. `lib.rs` declares modules and exports the public API.
+
 Start the server with one command after setting the storage environment variables:
 
 ```sh
