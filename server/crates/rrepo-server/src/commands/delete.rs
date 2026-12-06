@@ -4,7 +4,7 @@ use rrepo_server::repository;
 use crate::{
     Error,
     cli::{Connection, interactive},
-    connections::{connect, remember, resolve},
+    connections::{connect, resolve},
 };
 
 pub(crate) async fn run(
@@ -23,12 +23,8 @@ pub(crate) async fn run(
                 "delete requires a package name and version".into(),
             ));
         }
-        let storage = connect(&connection).await?;
-        if interactive()
-            && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
-        {
-            tracing::warn!(%error, "could not save recent connection");
-        }
+        let storage = connect(connection).await?;
+
         let packages = if let (Some(package), Some(version)) = (package, version) {
             vec![(package, version)]
         } else {

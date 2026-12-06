@@ -1,7 +1,7 @@
 use crate::{
     Error,
     cli::{Connection, interactive},
-    connections::{connect, remember, resolve},
+    connections::{connect, resolve},
 };
 
 pub(crate) async fn run(connection: Connection) -> Result<(), Error> {
@@ -10,12 +10,8 @@ pub(crate) async fn run(connection: Connection) -> Result<(), Error> {
     }
     let result = super::interruptible(async {
         let connection = tokio::task::spawn_blocking(move || resolve(connection)).await??;
-        let container = connect(&connection).await?;
-        if interactive()
-            && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
-        {
-            tracing::warn!(%error, "could not save recent connection");
-        }
+        let container = connect(connection).await?;
+
         rrepo_server::repository::lock::unlock(&container).await?;
         tracing::info!("writer lock cleared");
         Ok(())

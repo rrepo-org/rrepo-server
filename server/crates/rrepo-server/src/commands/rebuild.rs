@@ -1,7 +1,7 @@
 use crate::{
     Error,
     cli::{Connection, interactive},
-    connections::{connect, remember, resolve},
+    connections::{connect, resolve},
 };
 
 pub(crate) async fn run(connection: Connection, full: bool) -> Result<(), Error> {
@@ -10,12 +10,8 @@ pub(crate) async fn run(connection: Connection, full: bool) -> Result<(), Error>
     }
     let result = super::interruptible(async {
         let connection = tokio::task::spawn_blocking(move || resolve(connection)).await??;
-        let container = connect(&connection).await?;
-        if interactive()
-            && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
-        {
-            tracing::warn!(%error, "could not save recent connection");
-        }
+        let container = connect(connection).await?;
+
         let count = rrepo_server::repository::rebuild(&container, full).await?;
         tracing::info!(packages = count, "rebuilt repository indexes");
         Ok(())

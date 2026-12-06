@@ -73,11 +73,12 @@ a history-write failure warns without blocking the storage operation.
 You can edit or remove entries in this TOML file.
 
 With no storage arguments or environment settings, an interactive command offers
-recent connections and **New connection**. Partial explicit configuration prompts
-only for missing required fields, never filling them from history. Fully specified
-commands bypass the connection form. Serving and noninteractive commands neither
-select from history nor write it: they require explicit configuration. To retain
-history in Docker, mount the container user's config directory persistently.
+recent connections and **New connection**. Supplying any connection flags or
+environment settings bypasses the connection form and requires complete, valid
+configuration. Partial settings produce an error; they are never supplemented by
+prompts or history. Serving and noninteractive commands neither select from history
+nor write it: they require explicit configuration. To retain history in Docker,
+mount the container user's config directory persistently.
 
 Azure tries the SDK's managed identity credential, then its Azure CLI credential.
 On your machine, install Azure CLI and run `az login`; on Azure, enable managed

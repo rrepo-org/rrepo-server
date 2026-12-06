@@ -42,39 +42,29 @@ fn read(path: &Path) -> Result<History, Error> {
     Ok(history)
 }
 
-pub(crate) fn resolve(mut connection: Connection) -> Result<Connection, Error> {
-    let missing = connection.storage.is_none()
-        || connection.bucket.is_none()
-        || (connection.storage == Some(Provider::Azure)
-            && connection.azure_storage_account.is_none());
-    if !missing || !interactive() {
+pub(crate) fn resolve(connection: Connection) -> Result<Connection, Error> {
+    if connection != Connection::default() || !interactive() {
         connection.validate()?;
         return Ok(connection);
     }
 
-    // Explicit flags and environment values never pick up fields from a recent connection.
-    if connection == Connection::default() {
-        let mut history = read(&path()?)?;
-        if !history.connections.is_empty() {
-            let mut select = cliclack::select("Which repository?")
-                .filter_mode()
-                .max_rows(10);
-            for (index, connection) in history.connections.iter().enumerate() {
-                select = select.item(
-                    Some(index),
-                    label(connection),
-                    if index == 0 { "last used" } else { "" },
-                );
-            }
-            if let Some(index) = select.item(None, "New connection…", "").interact()? {
-                connection = history.connections.remove(index);
-                return Ok(connection);
-            }
+    let mut history = read(&path()?)?;
+    if !history.connections.is_empty() {
+        let mut select = cliclack::select("Which repository?")
+            .filter_mode()
+            .max_rows(10);
+        for (index, connection) in history.connections.iter().enumerate() {
+            select = select.item(
+                Some(index),
+                label(connection),
+                if index == 0 { "last used" } else { "" },
+            );
         }
-        prompt(&mut connection, true)?;
-    } else {
-        prompt(&mut connection, false)?;
+        if let Some(index) = select.item(None, "New connection…", "").interact()? {
+            return Ok(history.connections.remove(index));
+        }
     }
+    let connection = prompt()?;
     connection.validate()?;
     Ok(connection)
 }
@@ -98,62 +88,54 @@ fn label(connection: &Connection) -> String {
     }
 }
 
-fn prompt(connection: &mut Connection, new: bool) -> Result<(), Error> {
-    let provider = if let Some(provider) = connection.storage {
-        provider
-    } else {
-        let provider = cliclack::select("Storage provider")
-            .item(Provider::Azure, "Azure Blob Storage", "")
-            .item(Provider::S3, "S3", "experimental")
-            .interact()?;
-        connection.storage = Some(provider);
-        provider
+fn prompt() -> Result<Connection, Error> {
+    let provider = cliclack::select("Storage provider")
+        .item(Provider::Azure, "Azure Blob Storage", "")
+        .item(Provider::S3, "S3", "experimental")
+        .interact()?;
+    let mut connection = Connection {
+        storage: Some(provider),
+        ..Connection::default()
     };
-    if provider == Provider::Azure && connection.azure_storage_account.is_none() {
+    if provider == Provider::Azure {
         connection.azure_storage_account =
             Some(cliclack::input("Azure storage account").interact()?);
     }
-    if connection.bucket.is_none() {
-        let label = match provider {
-            Provider::Azure => "Blob container",
-            Provider::S3 => "S3 bucket",
-        };
-        connection.bucket = Some(cliclack::input(label).interact()?);
-    }
-    if new {
-        let endpoint: String = cliclack::input("Custom endpoint (optional)")
-            .placeholder("Leave empty for the provider's default endpoint")
-            .required(false)
-            .interact()?;
-        if !endpoint.is_empty() {
-            connection.endpoint = Some(
-                endpoint
-                    .parse()
-                    .map_err(|error| Error::InputRequired(format!("invalid endpoint: {error}")))?,
-            );
-            match provider {
-                Provider::S3 => {
-                    connection.s3_force_path_style =
-                        cliclack::confirm("Use path-style S3 addressing?")
-                            .initial_value(false)
-                            .interact()?;
-                }
-                Provider::Azure => {
-                    let cert: String = cliclack::input("Additional CA certificate path (optional)")
-                        .required(false)
-                        .interact()?;
-                    if !cert.is_empty() {
-                        connection.azure_ca_cert = Some(cert.into());
-                    }
+    let label = match provider {
+        Provider::Azure => "Blob container",
+        Provider::S3 => "S3 bucket",
+    };
+    connection.bucket = Some(cliclack::input(label).interact()?);
+    let endpoint: String = cliclack::input("Custom endpoint (optional)")
+        .placeholder("Leave empty for the provider's default endpoint")
+        .required(false)
+        .interact()?;
+    if !endpoint.is_empty() {
+        connection.endpoint = Some(
+            endpoint
+                .parse()
+                .map_err(|error| Error::InputRequired(format!("invalid endpoint: {error}")))?,
+        );
+        match provider {
+            Provider::S3 => {
+                connection.s3_force_path_style = cliclack::confirm("Use path-style S3 addressing?")
+                    .initial_value(false)
+                    .interact()?;
+            }
+            Provider::Azure => {
+                let cert: String = cliclack::input("Additional CA certificate path (optional)")
+                    .required(false)
+                    .interact()?;
+                if !cert.is_empty() {
+                    connection.azure_ca_cert = Some(cert.into());
                 }
             }
         }
     }
-    Ok(())
+    Ok(connection)
 }
 
-pub(crate) fn remember(mut connection: Connection) -> Result<(), Error> {
-    connection.validate()?;
+fn remember(mut connection: Connection) -> Result<(), Error> {
     if let Some(cert) = &connection.azure_ca_cert {
         connection.azure_ca_cert = Some(std::fs::canonicalize(cert)?);
     }
@@ -174,10 +156,15 @@ pub(crate) fn remember(mut connection: Connection) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) async fn connect(connection: &Connection) -> Result<Storage, Error> {
-    connection.validate()?;
+/// Connect resolved settings and remember successful interactive connections.
+pub(crate) async fn connect(connection: Connection) -> Result<Storage, Error> {
     let container = connection.connect().await?;
     container.check_access().await?;
+    if interactive()
+        && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
+    {
+        tracing::warn!(%error, "could not save recent connection");
+    }
     Ok(container)
 }
 

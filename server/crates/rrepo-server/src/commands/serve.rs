@@ -1,8 +1,10 @@
-use crate::{Error, cli::Connection, connections::connect};
+use crate::{Error, cli::Connection};
 use tokio::net::TcpListener;
 
 pub(crate) async fn run(connection: Connection, listen: std::net::SocketAddr) -> Result<(), Error> {
-    let container = connect(&connection).await?;
+    connection.validate()?;
+    let container = connection.connect().await?;
+    container.check_access().await?;
     let listener = TcpListener::bind(listen).await?;
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

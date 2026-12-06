@@ -8,7 +8,7 @@ use rrepo_server::repository::{
 use crate::{
     Error,
     cli::{Connection, UploadArgs, interactive},
-    connections::{connect, remember, resolve},
+    connections::{connect, resolve},
 };
 
 pub(crate) async fn run(connection: Connection, options: UploadArgs) -> Result<(), Error> {
@@ -26,12 +26,8 @@ pub(crate) async fn run(connection: Connection, options: UploadArgs) -> Result<(
         if let Some(progress) = progress {
             progress.start("Connecting to repository");
         }
-        let storage = connect(&connection).await?;
-        if interactive()
-            && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
-        {
-            tracing::warn!(%error, "could not save recent connection");
-        }
+        let storage = connect(connection).await?;
+
         let count = repository::upload::upload(&storage, &inputs, force, progress).await?;
         if let Some(progress) = progress {
             progress.stop(format!(
