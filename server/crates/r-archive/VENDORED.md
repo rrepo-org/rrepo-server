@@ -21,9 +21,12 @@ Local changes:
   checked read-size conversions, extraction error documentation, and move
   link validation into a helper without changing its checks.
 
-The extraction behavior and tar link-size compatibility are preserved.
-This is currently file-based extraction, not a streaming DESCRIPTION
-API. Only the expected package name is checked by the archive layer; the retained
-version and platform fields are not validated here.
+- Add `src/archive/description.rs`, a local bounded in-memory source DESCRIPTION
+  reader that reuses the vendored tar link-size adapter. No upstream extraction
+  logic was changed for this API.
+
+The original file-based extraction behavior and tar link-size compatibility are
+preserved. Only the expected package name is checked by the archive layer; the
+server validates DESCRIPTION identity against the object path.
 
 No installer, package cache, R process invocation, or Git dependency is included.

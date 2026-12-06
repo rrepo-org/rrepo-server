@@ -1,0 +1,26 @@
+[
+  {
+    "file": "sentry.sdk_0.1.1.tar.gz",
+    "url": "https://github.com/finccam/sentry-sdk-r/releases/download/v0.1.1/sentry.sdk_0.1.1.tar.gz",
+    "sha256": "3d09edce31a8a5a692a18b0582870416bc24d9c79265deb5a1f799981a9d365f",
+    "bytes": 24933
+  },
+  {
+    "file": "isocurrencies_0.1.0.tar.gz",
+    "url": "https://github.com/finccam/iso-currencies-r/releases/download/v0.1.0/isocurrencies_0.1.0.tar.gz",
+    "sha256": "5b657a2ffe99e4306ae92b5e85be69992bc04d5ce397ee7723b37a4f3110bb84",
+    "bytes": 7655
+  },
+  {
+    "file": "azidentity_1.1.0.tar.gz",
+    "url": "https://github.com/finccam/azure-identity-r/releases/download/v1.1.0/azidentity_1.1.0.tar.gz",
+    "sha256": "cfaf3e68b36d8abc3f69ef913b3b6cb6d0846cb765c98160c0558800881b45ae",
+    "bytes": 22847879
+  },
+  {
+    "file": "azidentity_1.2.0.tar.gz",
+    "url": "https://github.com/finccam/azure-identity-r/releases/download/v1.2.0/azidentity_1.2.0.tar.gz",
+    "sha256": "e3417e0169036965a61e857a47e88576abceab7b75b65e8ec12c9299402a6fc3",
+    "bytes": 22848635
+  }
+]

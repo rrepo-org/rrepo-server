@@ -1,3 +1,4 @@
+pub(crate) mod description;
 mod tar_compat;
 
 use std::{
