@@ -131,7 +131,6 @@ Docker publishing, and Terraform modules remain future work.
 
 The workspace uses [cargo-nextest](https://nexte.st/) for unit and integration
 tests. Install it once with `cargo install cargo-nextest --locked` if needed.
-Reporting settings live in `server/.config/nextest.toml`.
 
 Run the workspace checks from the repository root:
 
