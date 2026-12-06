@@ -18,27 +18,26 @@ pub(crate) async fn delete(
         ));
     }
     let storage = connect(args).await?;
-    let (package, version) = match (package, version) {
-        (Some(package), Some(version)) => (package, version),
-        _ => {
-            let choices = repository::delete::choices(&storage).await?;
-            if choices.is_empty() {
-                tracing::info!("repository has no packages to delete");
-                return Ok(());
-            }
-            tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
-                cliclack::intro("Delete a package version")?;
-                let mut select =
-                    cliclack::select("Package version to delete (source and all binaries)")
-                        .filter_mode();
-                for (package, version) in choices {
-                    let label = format!("{package} {version}");
-                    select = select.item((package, version), label, "");
-                }
-                select.interact()
-            })
-            .await??
+    let (package, version) = if let (Some(package), Some(version)) = (package, version) {
+        (package, version)
+    } else {
+        let choices = repository::delete::choices(&storage).await?;
+        if choices.is_empty() {
+            tracing::info!("repository has no packages to delete");
+            return Ok(());
         }
+        tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
+            cliclack::intro("Delete a package version")?;
+            let mut select =
+                cliclack::select("Package version to delete (source and all binaries)")
+                    .filter_mode();
+            for (package, version) in choices {
+                let label = format!("{package} {version}");
+                select = select.item((package, version), label, "");
+            }
+            select.interact()
+        })
+        .await??
     };
     let count = repository::delete::delete(&storage, &package, &version).await?;
     tracing::info!(

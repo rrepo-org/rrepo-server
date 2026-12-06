@@ -81,7 +81,7 @@ fn prepare(mut options: UploadArgs) -> Result<(Vec<Upload>, bool), Error> {
                                     .item(ArtifactKind::Macos, "macOS binary", "")
                                     .item(ArtifactKind::Linux, "Linux binary", "")
                                     .interact()?,
-                            )
+                            );
                         }
                         "platform" => requested.platform = Some(cliclack::input(label).interact()?),
                         "r-series" => requested.r_series = Some(cliclack::input(label).interact()?),

@@ -37,14 +37,14 @@ pub(super) fn routes() -> Router<Storage> {
             ),
         )
         .route(
-            "/bin/linux/{platform}/{r_series}/src/contrib/PACKAGES",
+            "/bin/linux/{platform}/contrib/{r_series}/PACKAGES",
             platform(
                 |platform, r_series| Target::Linux { platform, r_series },
                 IndexFormat::Plain,
             ),
         )
         .route(
-            "/bin/linux/{platform}/{r_series}/src/contrib/PACKAGES.gz",
+            "/bin/linux/{platform}/contrib/{r_series}/PACKAGES.gz",
             platform(
                 |platform, r_series| Target::Linux { platform, r_series },
                 IndexFormat::Gzip,

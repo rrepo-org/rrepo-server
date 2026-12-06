@@ -115,7 +115,7 @@ impl Target {
                 format!("bin/macosx/{platform}/contrib/{r_series}")
             }
             Self::Linux { platform, r_series } => {
-                format!("bin/linux/{platform}/{r_series}/src/contrib")
+                format!("bin/linux/{platform}/contrib/{r_series}")
             }
         }
     }
@@ -208,14 +208,14 @@ impl Artifact {
             .strip_suffix(extension)
             .ok_or_else(|| invalid(filename, "archive extension disagrees with target"))?;
         let mut r_triplet = None;
-        if matches!(target, Target::Linux { .. }) {
-            if let Some((identity, triplet)) = stem.split_once("_R_") {
-                if !valid_platform(triplet) {
-                    return Err(invalid(filename, "invalid platform triplet"));
-                }
-                stem = identity;
-                r_triplet = Some(triplet.into());
+        if matches!(target, Target::Linux { .. })
+            && let Some((identity, triplet)) = stem.split_once("_R_")
+        {
+            if !valid_platform(triplet) {
+                return Err(invalid(filename, "invalid platform triplet"));
             }
+            stem = identity;
+            r_triplet = Some(triplet.into());
         }
         let (package, version) = stem
             .split_once('_')

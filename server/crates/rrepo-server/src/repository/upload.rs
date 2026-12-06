@@ -63,6 +63,10 @@ fn filename(path: &Path) -> Result<&str, Error> {
         })
 }
 
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "Repository archive names require lowercase extensions"
+)]
 fn read_archive(path: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
     let file = File::open(path)?;
     let mut bytes = Vec::new();
@@ -142,6 +146,10 @@ async fn check_destinations(
     Ok(())
 }
 
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "Repository object keys and archive extensions are case-sensitive"
+)]
 async fn upload_locked(storage: &Storage, inputs: &[Upload]) -> Result<usize, Error> {
     let mut targets = BTreeSet::new();
     for input in inputs {

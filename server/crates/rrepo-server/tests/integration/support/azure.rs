@@ -40,8 +40,12 @@ fn certificates() -> TestResult<(tempfile::TempDir, String)> {
     ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let ca = CertifiedIssuer::self_signed(ca_params, KeyPair::generate()?)?;
     let key = KeyPair::generate()?;
-    let leaf = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])?
-        .signed_by(&key, &ca)?;
+    let leaf = CertificateParams::new(vec![
+        "localhost".into(),
+        "127.0.0.1".into(),
+        "host.docker.internal".into(),
+    ])?
+    .signed_by(&key, &ca)?;
     std::fs::write(directory.path().join("server.pem"), leaf.pem())?;
     std::fs::write(directory.path().join("server.key"), key.serialize_pem())?;
     let pem = ca.pem();
@@ -99,8 +103,9 @@ pub(super) async fn start() -> TestResult<Fixture> {
     );
     let (token, expires) = token();
     let response = json!({"access_token": token, "expires_on": expires.unix_timestamp().to_string(), "token_type": "Bearer", "resource": "https://storage.azure.com/"});
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let identity_endpoint = format!("http://{}/token", listener.local_addr()?);
+    // The containerized server also needs to reach this test-only identity endpoint.
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
+    let identity_endpoint = format!("http://127.0.0.1:{}/token", listener.local_addr()?.port());
     let identity_app = Router::new().route(
         "/token",
         get(move || {

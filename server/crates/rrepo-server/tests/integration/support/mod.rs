@@ -6,7 +6,11 @@ use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 use reqwest::Client;
 use rrepo_server::storage::Storage;
 use sha2::{Digest, Sha256};
-use testcontainers::{ContainerAsync, GenericImage};
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
+    core::{Host, IntoContainerPort, WaitFor},
+    runners::AsyncRunner,
+};
 use tokio::process::{Child, Command};
 
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -35,6 +39,37 @@ impl Drop for Identity {
 }
 
 impl Fixture {
+    pub async fn serve_container(
+        &self,
+        network: &str,
+        name: &str,
+    ) -> TestResult<ContainerAsync<GenericImage>> {
+        let certificate = self
+            .environment
+            .get("RREPO_AZURE_CA_CERT")
+            .ok_or("Azure fixture required")?;
+        let mut image = GenericImage::new("rrepo-server", "dev")
+            .with_exposed_port(8080.tcp())
+            .with_wait_for(WaitFor::message_on_stdout("serving read-only blobs"))
+            .with_network(network)
+            .with_container_name(name)
+            .with_host("host.docker.internal", Host::HostGateway)
+            .with_copy_to("/test/ca.pem", PathBuf::from(certificate));
+        for (key, value) in &self.environment {
+            let value = match key.as_str() {
+                "RREPO_AZURE_CA_CERT" => "/test/ca.pem".into(),
+                "RREPO_ENDPOINT" | "IDENTITY_ENDPOINT" => {
+                    let mut url = url::Url::parse(value)?;
+                    url.set_host(Some("host.docker.internal"))?;
+                    url.to_string()
+                }
+                _ => value.clone(),
+            };
+            image = image.with_env_var(key, value);
+        }
+        Ok(image.start().await?)
+    }
+
     pub async fn start(backend: Backend) -> TestResult<Self> {
         match backend {
             Backend::Azure => azure::start().await,
@@ -120,7 +155,12 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         if !success {
-            assert!(String::from_utf8_lossy(&output.stderr).contains("rebuild --full"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // Miette can wrap the suggested command across diagnostic lines.
+            assert!(
+                stderr.contains("rebuild") && stderr.contains("--full"),
+                "{stderr}"
+            );
         }
         Ok(())
     }

@@ -88,13 +88,13 @@ pub(super) fn resolve(
     if detected.is_some_and(|detected| detected != kind) {
         return Err(invalid(&label, "--kind disagrees with archive metadata"));
     }
-    if let (Some((detected, _)), Some(requested)) = (&built, &requested.r_series) {
-        if detected != requested {
-            return Err(invalid(
-                &label,
-                "--r-series disagrees with archive metadata",
-            ));
-        }
+    if let (Some((detected, _)), Some(requested)) = (&built, &requested.r_series)
+        && detected != requested
+    {
+        return Err(invalid(
+            &label,
+            "--r-series disagrees with archive metadata",
+        ));
     }
     let r_series = || {
         built
@@ -133,13 +133,13 @@ fn resolve_platform(
     requested: &RequestedTarget,
     label: &str,
 ) -> Result<Platform, Error> {
-    if let (Some(detected), Some(requested)) = (&inferred, &requested.platform) {
-        if detected != requested {
-            return Err(invalid(
-                label,
-                "--platform disagrees with archive metadata or directory",
-            ));
-        }
+    if let (Some(detected), Some(requested)) = (&inferred, &requested.platform)
+        && detected != requested
+    {
+        return Err(invalid(
+            label,
+            "--platform disagrees with archive metadata or directory",
+        ));
     }
     let platform = inferred
         .or_else(|| requested.platform.clone())

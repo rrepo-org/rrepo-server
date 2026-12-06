@@ -23,3 +23,11 @@ target "ci" {
   target = "ci"
   tags = ["${IMAGE}:${TAG}-ci"]
 }
+
+# Explicit test target; not part of the two published images or the default group.
+target "renv-client" {
+  context = "server/crates/rrepo-server/tests/renv"
+  dockerfile = "Dockerfile"
+  platforms = ["linux/amd64"]
+  tags = ["rrepo-renv-client:dev"]
+}

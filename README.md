@@ -75,7 +75,7 @@ HTTP contribution paths:
 | Source | `/src/contrib` | `<package>_<version>.tar.gz` |
 | Windows x86_64 | `/bin/windows/contrib/<r-series>` | `<package>_<version>.zip` |
 | macOS | `/bin/macosx/<platform>/contrib/<r-series>` | `<package>_<version>.tgz` |
-| Linux | `/bin/linux/<platform>/<r-series>/src/contrib` | `<package>_<version>[_R_<triplet>].tar.gz` |
+| Linux | `/bin/linux/<platform>/contrib/<r-series>` | `<package>_<version>[_R_<triplet>].tar.gz` |
 
 Each contribution path has **separately registered** `/PACKAGES`, `/PACKAGES.gz`,
 and `/<archive>` routes, all supporting GET and HEAD. Archive handlers do not
@@ -88,24 +88,30 @@ include `noble-x86_64` (Ubuntu 24.04); existing labels such as
 `ubuntu-24.04-x86_64` remain valid. Platform path components preserve the caller's
 target choice. Windows and macOS paths follow the published
 [Windows](https://cran.r-project.org/bin/windows/contrib/) and
-[macOS](https://cran.r-project.org/bin/macosx/) CRAN layouts. The Linux namespace
-uses an explicit distribution/architecture label and R series, followed by
-R's usual `src/contrib` suffix. It follows the explicit-repository approach
-[documented by Posit](https://packagemanager.posit.co/__docs__/admin/serving-binaries.html),
-without user-agent negotiation. CRAN's Ubuntu APT repository is a different
+[macOS](https://cran.r-project.org/bin/macosx/) CRAN layouts. Linux follows
+[R 4.6's custom binary package types](https://cran.r-project.org/bin/windows/base/NEWS.R-4.6.2.html),
+using a distribution/architecture label and R series. CRAN's Ubuntu APT repository is a different
 protocol; its `noble-cran40` name does not select an R minor series.
 
-For example, select a Linux binary repository in R with:
+For Ubuntu Noble x86_64, set the binary type before starting R (or in `.Renviron`):
+
+```sh
+R_PLATFORM_PKGTYPE=linux.binary.noble-x86_64 R
+```
+
+Then configure one repository root for both sources and binaries:
 
 ```r
-options(repos = c(Rrepo = "https://repo.example/bin/linux/noble-x86_64/4.6"))
+options(repos = c(Rrepo = "https://repo.example"), pkgType = "both")
 install.packages("azidentity")
 ```
 
-R appends `/src/contrib` to that base URL. Choose the distribution, architecture,
-and R series matching the client. The previous Linux
-`/bin/linux/<platform>/contrib/<r-series>` route is replaced; bucket keys remain
-unchanged. Windows, macOS, and source URLs are unchanged.
+R uses `/src/contrib` for sources and, on R 4.6, selects
+`/bin/linux/noble-x86_64/contrib/4.6` for binaries. Source and binary indexes stay
+separate; the client chooses a binary or falls back to source. Choose a label
+matching the client's distribution and architecture. R's custom binary build
+label accepts letters, digits, underscores, and hyphens, so use `noble-x86_64`
+rather than a label containing periods such as `ubuntu-24.04-x86_64`.
 
 Downloads preserve content type, length, and ETag. Write methods return 405.
 Missing indexes return 404; serving never constructs them on demand.
@@ -263,10 +269,9 @@ reports that changes may be partial. Stop the writer, clear the lock, and use
 `rebuild --full` to recover derived data before retrying. Rebuild now covers source
 and binary targets, and treats their stored target paths as authoritative.
 
-**Review status:** upload/delete, interactive prompts, and binary index generation
-are an implementation draft. Only formatting and a compile check have been run
-for this increment; tests are deferred until code review. Earlier suite results
-do not verify these new behaviors.
+Upload/delete and interactive prompts remain outside the end-to-end coverage
+described below. The renv test seeds storage directly and exercises full rebuilding,
+source and binary index generation, and package installation through HTTP.
 
 HTTP upload/delete APIs, latest-only indexes, Entra HTTP authentication, automated
 image publishing, and Terraform modules remain future work.
@@ -357,7 +362,7 @@ cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locke
 Documentation tests run separately because Nextest does not run them.
 
 The integration tests require a running Docker daemon. Tests live in
-`tests/integration/`, grouped into reads, binaries, rebuilding, and locking. Each module
+`tests/integration/`, grouped into reads, binaries, rebuilding, locking, and package managers. Backend modules
 contains its Azure and S3 tests beside their shared assertions. The `support/`
 module handles backend provisioning, subprocesses, and fixture bytes. Environment changes
 are confined to child processes; tests do not alter the runner's credentials.
@@ -394,6 +399,23 @@ both index formats, platform/R-series separation, HEAD, write rejection, and
 invalid paths. ISO currencies remains source-only. Fixtures and provenance are
 in `server/crates/rrepo-server/tests/fixtures/`; the static Rust metadata tables
 and release provenance are in `tests/integration/data.rs` within the server crate.
+
+The renv end-to-end test builds the runtime image and a separate `renv-client`
+Bake target, then uses Testcontainers to run Azurite, the server image, and a
+Posit R 4.6 Ubuntu Noble client. The client pins renv 1.3.1, the current release
+when this test was added, and runs as `linux/amd64` to match the binary fixtures;
+ARM hosts need Docker's amd64 emulation. The first run downloads/builds images;
+subsequent runs reuse BuildKit caches. The test target is excluded from Bake's
+default group and from the two application images.
+
+The test seeds all four source and seventeen binary archives, assigning Linux
+fixtures the R-compatible `noble-x86_64` label, and invokes `rebuild --full` inside
+the server container. With one repository root, it checks that renv installs
+`isocurrencies` from source and prefers the `azidentity` binary, then repeats
+those checks after restoring a lockfile into an empty library. It also downloads
+both source and binary forms of `azidentity` and checks their DESCRIPTION files.
+The binary index explicitly excludes the source-only package. The test does not
+compile `azidentity` from source or run Rig/RPX.
 
 See `server/crates/r-archive/VENDORED.md` for the upstream revision, license,
 and local changes.

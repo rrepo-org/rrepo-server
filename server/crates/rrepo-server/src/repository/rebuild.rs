@@ -13,6 +13,10 @@ use crate::storage::{self, Storage};
 pub(super) const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 const MAX_DESCRIPTION: u64 = 1024 * 1024;
 
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "Repository object keys and archive extensions are case-sensitive"
+)]
 pub(super) fn is_archive(key: &str) -> bool {
     key.ends_with(".tar.gz") || key.ends_with(".tgz") || key.ends_with(".zip")
 }
@@ -41,10 +45,9 @@ async fn targets(storage: &Storage) -> Result<BTreeSet<Target>, Error> {
         if let Some(directory) = key.strip_prefix("indexes/").and_then(|key| {
             key.strip_suffix("/PACKAGES")
                 .or_else(|| key.strip_suffix("/PACKAGES.gz"))
-        }) {
-            if let Some(target) = Target::parse_directory(directory) {
-                targets.insert(target);
-            }
+        }) && let Some(target) = Target::parse_directory(directory)
+        {
+            targets.insert(target);
         }
     }
     Ok(targets)
