@@ -131,7 +131,6 @@ impl SourceArtifact {
                 "expected packages/source/<package>/<version>/<package>_<version>.tar.gz",
             ));
         }
-        PackageRecord::builder(parts[2], parts[3]).map_err(|e| invalid(key, e))?;
         let artifact = Self {
             package: parts[2].into(),
             version: parts[3].parse::<Version>().map_err(|e| invalid(key, e))?,
