@@ -84,8 +84,9 @@ mount the container user's config directory persistently.
 
 CLI arguments and the connection form produce the same complete Azure/S3 settings.
 Required provider fields are present in that type; commands do not revalidate it.
-Saved TOML deserializes directly into that same type, checking field values and
-rejecting unknown or provider-inappropriate fields.
+Saved TOML deserializes directly into that same type, checking endpoints and
+rejecting unknown or provider-inappropriate fields. Account and bucket names use
+plain strings; the SDK and storage service handle their validity when connecting.
 
 Azure tries the SDK's managed identity credential, then its Azure CLI credential.
 On your machine, install Azure CLI and run `az login`; on Azure, enable managed

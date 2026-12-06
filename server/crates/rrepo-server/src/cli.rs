@@ -9,9 +9,7 @@ use r_metadata::Version;
 use rrepo_server::repository::{RSeries, upload::ArtifactKind};
 use url::Url;
 
-use crate::connection::{
-    ConfigError, Provider, RepositoryConfig, parse_account, parse_bucket, parse_endpoint,
-};
+use crate::connection::{ConfigError, Provider, RepositoryConfig, parse_endpoint};
 
 #[derive(Parser)]
 #[command(version, about = "Bucket-backed R repository")]
@@ -32,13 +30,18 @@ pub(crate) struct RepositoryArgs {
     #[arg(long, env = "RREPO_STORAGE", value_enum, required = false)]
     storage: Provider,
     /// Existing S3 bucket or Azure blob container.
-    #[arg(long, env = "RREPO_BUCKET", required = false, value_parser = parse_bucket)]
+    #[arg(long, env = "RREPO_BUCKET", required = false)]
     bucket: String,
     /// Override the service URL; include the account path for Azurite.
     #[arg(long, env = "RREPO_ENDPOINT", value_parser = parse_endpoint)]
     endpoint: Option<Url>,
     /// Azure storage account name (not a tenant or subscription).
-    #[arg(long, env = "RREPO_AZURE_STORAGE_ACCOUNT", required_if_eq("storage", "azure"), value_parser = parse_account, conflicts_with = "s3_force_path_style")]
+    #[arg(
+        long,
+        env = "RREPO_AZURE_STORAGE_ACCOUNT",
+        required_if_eq("storage", "azure"),
+        conflicts_with = "s3_force_path_style"
+    )]
     azure_storage_account: Option<String>,
     /// Additional trusted PEM certificate for a custom Azure endpoint.
     #[arg(

@@ -23,12 +23,8 @@ pub(crate) enum Provider {
 #[serde(tag = "storage", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum RepositoryConfig {
     Azure {
-        #[serde(
-            rename = "azure-storage-account",
-            deserialize_with = "deserialize_account"
-        )]
+        #[serde(rename = "azure-storage-account")]
         account: String,
-        #[serde(deserialize_with = "deserialize_bucket")]
         bucket: String,
         #[serde(
             default,
@@ -40,7 +36,6 @@ pub(crate) enum RepositoryConfig {
         ca_cert: Option<PathBuf>,
     },
     S3 {
-        #[serde(deserialize_with = "deserialize_bucket")]
         bucket: String,
         #[serde(
             default,
@@ -93,28 +88,6 @@ impl RepositoryConfig {
 #[error("invalid configuration: {0}")]
 pub(crate) struct ConfigError(pub(crate) &'static str);
 
-pub(crate) fn parse_bucket(value: &str) -> Result<String, ConfigError> {
-    if value.trim().is_empty() || value.contains('/') {
-        return Err(ConfigError(
-            "bucket must be a nonempty bucket or container name",
-        ));
-    }
-    Ok(value.to_owned())
-}
-
-pub(crate) fn parse_account(value: &str) -> Result<String, ConfigError> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-    {
-        return Err(ConfigError(
-            "Azure storage account must contain lowercase letters and digits",
-        ));
-    }
-    Ok(value.to_owned())
-}
-
 pub(crate) fn parse_endpoint(value: &str) -> Result<Url, ConfigError> {
     let error =
         || ConfigError("endpoint must be an HTTP(S) URL without credentials, query, or fragment");
@@ -129,14 +102,6 @@ pub(crate) fn parse_endpoint(value: &str) -> Result<Url, ConfigError> {
         return Err(error());
     }
     Ok(endpoint)
-}
-
-fn deserialize_account<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    parse_account(&String::deserialize(deserializer)?).map_err(D::Error::custom)
-}
-
-fn deserialize_bucket<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    parse_bucket(&String::deserialize(deserializer)?).map_err(D::Error::custom)
 }
 
 fn deserialize_endpoint<'de, D: Deserializer<'de>>(
@@ -225,12 +190,8 @@ fn prompt() -> Result<RepositoryConfig, Error> {
         .interact()?;
     match provider {
         Provider::Azure => {
-            let account = cliclack::input("Azure storage account")
-                .validate(|value: &String| parse_account(value).map(|_| ()))
-                .interact()?;
-            let bucket = cliclack::input("Blob container")
-                .validate(|value: &String| parse_bucket(value).map(|_| ()))
-                .interact()?;
+            let account = cliclack::input("Azure storage account").interact()?;
+            let bucket = cliclack::input("Blob container").interact()?;
             let endpoint = prompt_endpoint()?;
             let ca_cert = if endpoint.is_some() {
                 let cert: String = cliclack::input("Additional CA certificate path (optional)")
@@ -252,9 +213,7 @@ fn prompt() -> Result<RepositoryConfig, Error> {
             })
         }
         Provider::S3 => {
-            let bucket = cliclack::input("S3 bucket")
-                .validate(|value: &String| parse_bucket(value).map(|_| ()))
-                .interact()?;
+            let bucket = cliclack::input("S3 bucket").interact()?;
             let endpoint = prompt_endpoint()?;
             let force_path_style = if endpoint.is_some() {
                 cliclack::confirm("Use path-style S3 addressing?")
@@ -376,10 +335,8 @@ s3-force-path-style = true
         for text in [
             "not valid TOML",
             "[[connections]]\nstorage = 'azure'\nbucket = 'packages'\nazure-storage-account = 'example'\ns3-force-path-style = false",
-            "[[connections]]\nstorage = 'azure'\nbucket = 'packages'\nazure-storage-account = 'INVALID'",
             "[[connections]]\nstorage = 'azure'\nbucket = 'packages'\nazure-storage-account = 'example'\ns3-force-path-style = true",
             "[[connections]]\nstorage = 's3'\nbucket = 'packages'\nazure-storage-account = 'example'",
-            "[[connections]]\nstorage = 's3'\nbucket = 'not/a/bucket'",
             "[[connections]]\nstorage = 'azure'\nbucket = 'packages'",
             "[[connections]]\nstorage = 's3'\nbucket = 'packages'\nendpoint = 'https://example.test?token=secret'",
             "[[connections]]\nstorage = 's3'\nbucket = 'packages'\nsecret = 'not-supported'",
