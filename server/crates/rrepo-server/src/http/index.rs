@@ -8,7 +8,7 @@ use axum::{
 use azure_storage_blobs::prelude::ContainerClient;
 
 use super::{ReadError, blob_response};
-use crate::repository::{BinaryKind, IndexFormat, Target};
+use crate::repository::{IndexFormat, Platform, RSeries, Target};
 
 pub(super) fn routes() -> Router<ContainerClient> {
     Router::new()
@@ -24,19 +24,31 @@ pub(super) fn routes() -> Router<ContainerClient> {
         )
         .route(
             "/bin/macosx/{platform}/contrib/{r_series}/PACKAGES",
-            platform(BinaryKind::Macos, IndexFormat::Plain),
+            platform(
+                |platform, r_series| Target::Macos { platform, r_series },
+                IndexFormat::Plain,
+            ),
         )
         .route(
             "/bin/macosx/{platform}/contrib/{r_series}/PACKAGES.gz",
-            platform(BinaryKind::Macos, IndexFormat::Gzip),
+            platform(
+                |platform, r_series| Target::Macos { platform, r_series },
+                IndexFormat::Gzip,
+            ),
         )
         .route(
             "/bin/linux/{platform}/contrib/{r_series}/PACKAGES",
-            platform(BinaryKind::Linux, IndexFormat::Plain),
+            platform(
+                |platform, r_series| Target::Linux { platform, r_series },
+                IndexFormat::Plain,
+            ),
         )
         .route(
             "/bin/linux/{platform}/contrib/{r_series}/PACKAGES.gz",
-            platform(BinaryKind::Linux, IndexFormat::Gzip),
+            platform(
+                |platform, r_series| Target::Linux { platform, r_series },
+                IndexFormat::Gzip,
+            ),
         )
 }
 
@@ -53,20 +65,26 @@ fn windows(format: IndexFormat) -> MethodRouter<ContainerClient> {
         move |State(container): State<ContainerClient>,
               Path(series): Path<String>,
               method: Method| async move {
-            let target =
-                Target::binary(BinaryKind::Windows, None, &series).ok_or(ReadError::NotFound)?;
+            let target = Target::Windows {
+                r_series: RSeries::parse(&series).ok_or(ReadError::NotFound)?,
+            };
             response(&container, target, format, method).await
         },
     )
 }
 
-fn platform(kind: BinaryKind, format: IndexFormat) -> MethodRouter<ContainerClient> {
+fn platform(
+    target: fn(Platform, RSeries) -> Target,
+    format: IndexFormat,
+) -> MethodRouter<ContainerClient> {
     get(
         move |State(container): State<ContainerClient>,
               Path((platform, series)): Path<(String, String)>,
               method: Method| async move {
-            let target =
-                Target::binary(kind, Some(&platform), &series).ok_or(ReadError::NotFound)?;
+            let target = target(
+                Platform::parse(&platform).ok_or(ReadError::NotFound)?,
+                RSeries::parse(&series).ok_or(ReadError::NotFound)?,
+            );
             response(&container, target, format, method).await
         },
     )

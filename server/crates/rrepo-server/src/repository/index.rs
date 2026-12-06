@@ -1,43 +1,49 @@
 use std::io::Write;
 
 use flate2::{Compression, write::GzEncoder};
-use r_description::Description;
+use r_metadata::Version;
 use r_packages::{PackageRecord, Packages};
 
-use super::{RebuildError, invalid, layout::Artifact};
+use super::{RebuildError, invalid, layout::SourceArtifact};
 
-pub(super) fn record(artifact: &Artifact, bytes: &[u8]) -> Result<PackageRecord, RebuildError> {
-    let text = std::str::from_utf8(bytes).map_err(|e| invalid(&artifact.key, e))?;
-    let description = Description::parse(text);
-    let record = PackageRecord::try_from(description).map_err(|e| invalid(&artifact.key, e))?;
-    let validation = Packages::parse(text).validate();
-    if let Some(finding) = validation.first() {
-        return Err(invalid(&artifact.key, finding));
+pub(super) fn record(
+    artifact: &SourceArtifact,
+    bytes: &[u8],
+) -> Result<PackageRecord, RebuildError> {
+    let key = artifact.archive_key();
+    let packages = Packages::parse_utf8(bytes).map_err(|e| invalid(&key, e))?;
+    if packages.len() != 1 {
+        return Err(invalid(&key, "DESCRIPTION must contain exactly one record"));
     }
+    if let Some(finding) = packages.validate().first() {
+        return Err(invalid(&key, finding));
+    }
+    let record = packages
+        .record(0)
+        .ok_or_else(|| invalid(&key, "DESCRIPTION is empty"))?;
+    let version = record
+        .version()
+        .ok_or_else(|| invalid(&key, "Version is missing"))?
+        .as_str()
+        .parse::<Version>()
+        .map_err(|e| invalid(&key, e))?;
     if record
         .package()
         .as_ref()
         .map(r_description::ValueText::as_str)
-        != Some(artifact.package.as_str())
-        || record
-            .version()
-            .as_ref()
-            .map(r_description::ValueText::as_str)
-            != Some(artifact.version.as_str())
+        != Some(artifact.package())
+        || &version != artifact.version()
     {
         return Err(invalid(
-            &artifact.key,
+            &key,
             "DESCRIPTION identity disagrees with archive path",
         ));
     }
     if record.built().is_some() {
-        return Err(invalid(
-            &artifact.key,
-            "binary package found in source repository",
-        ));
+        return Err(invalid(&key, "binary package found in source repository"));
     }
-    let mut builder = PackageRecord::builder(&artifact.package, &artifact.version)
-        .map_err(|e| invalid(&artifact.key, e))?;
+    let mut builder = PackageRecord::builder(artifact.package(), artifact.version().as_str())
+        .map_err(|e| invalid(&key, e))?;
     for field in [
         "Depends",
         "Imports",
@@ -54,12 +60,12 @@ pub(super) fn record(artifact: &Artifact, bytes: &[u8]) -> Result<PackageRecord,
         if let Some(value) = record.field(field) {
             builder = builder
                 .field(field, value.as_str())
-                .map_err(|e| invalid(&artifact.key, e))?;
+                .map_err(|e| invalid(&key, e))?;
         }
     }
     Ok(builder
-        .field("File", &artifact.filename)
-        .map_err(|e| invalid(&artifact.key, e))?
+        .field("File", &artifact.filename())
+        .map_err(|e| invalid(&key, e))?
         .build())
 }
 

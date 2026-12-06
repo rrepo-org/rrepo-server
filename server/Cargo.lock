@@ -2317,6 +2317,7 @@ dependencies = [
  "futures-util",
  "r-archive",
  "r-description-parser",
+ "r-metadata",
  "r-packages-parser",
  "reqwest",
  "serde",

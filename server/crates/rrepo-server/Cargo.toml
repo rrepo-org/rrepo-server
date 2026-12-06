@@ -19,6 +19,7 @@ flate2 = "1"
 futures-util = "0.3"
 r-archive = { version = "0.1.0", path = "../r-archive" }
 r-description-parser = "0.4"
+r-metadata = "0.4"
 r-packages-parser = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "process", "time"] }

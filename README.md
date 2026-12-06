@@ -111,7 +111,9 @@ Ordinary rebuilding fails if a description is missing or invalid. Orphaned
 sidecars are ignored; an empty repository produces empty indexes.
 
 All descriptions must validate and agree with archive paths before indexes are
-written. Full rebuilding preserves unchanged sidecars. It downloads one archive
+written. Versions use R's numeric equality, so `1.0` and `1.0.0` are equivalent;
+index entries retain the version spelling and filename from the archive path.
+Full rebuilding preserves unchanged sidecars. It downloads one archive
 at a time (up to 256 MiB compressed), reads up to 512 MiB of expanded tar data,
 and limits each DESCRIPTION to 1 MiB. Gzip checksums are verified. No package code
 is executed and no archive files are extracted to disk.

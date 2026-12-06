@@ -8,7 +8,7 @@ use axum::{
 use azure_storage_blobs::prelude::ContainerClient;
 
 use super::{ReadError, blob_response};
-use crate::repository::{BinaryKind, Target};
+use crate::repository::{Platform, RSeries, Target};
 
 pub(super) fn routes() -> Router<ContainerClient> {
     Router::new()
@@ -37,7 +37,9 @@ async fn windows(
     Path((series, filename)): Path<(String, String)>,
     method: Method,
 ) -> Result<Response, ReadError> {
-    let target = Target::binary(BinaryKind::Windows, None, &series).ok_or(ReadError::NotFound)?;
+    let target = Target::Windows {
+        r_series: RSeries::parse(&series).ok_or(ReadError::NotFound)?,
+    };
     archive(&container, target, &filename, method).await
 }
 
@@ -46,8 +48,10 @@ async fn macos(
     Path((platform, series, filename)): Path<(String, String, String)>,
     method: Method,
 ) -> Result<Response, ReadError> {
-    let target =
-        Target::binary(BinaryKind::Macos, Some(&platform), &series).ok_or(ReadError::NotFound)?;
+    let target = Target::Macos {
+        platform: Platform::parse(&platform).ok_or(ReadError::NotFound)?,
+        r_series: RSeries::parse(&series).ok_or(ReadError::NotFound)?,
+    };
     archive(&container, target, &filename, method).await
 }
 
@@ -56,8 +60,10 @@ async fn linux(
     Path((platform, series, filename)): Path<(String, String, String)>,
     method: Method,
 ) -> Result<Response, ReadError> {
-    let target =
-        Target::binary(BinaryKind::Linux, Some(&platform), &series).ok_or(ReadError::NotFound)?;
+    let target = Target::Linux {
+        platform: Platform::parse(&platform).ok_or(ReadError::NotFound)?,
+        r_series: RSeries::parse(&series).ok_or(ReadError::NotFound)?,
+    };
     archive(&container, target, &filename, method).await
 }
 

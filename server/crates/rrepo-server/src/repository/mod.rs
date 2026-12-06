@@ -3,14 +3,12 @@
 mod index;
 mod layout;
 
-use std::collections::BTreeMap;
-
 use azure_core::error::ErrorKind;
 use azure_storage_blobs::prelude::ContainerClient;
 
 use crate::storage;
-use layout::Artifact;
-pub(crate) use layout::{BinaryKind, IndexFormat, Target};
+use layout::SourceArtifact;
+pub(crate) use layout::{IndexFormat, Platform, RSeries, Target};
 
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 const MAX_DESCRIPTION: u64 = 1024 * 1024;
@@ -51,15 +49,14 @@ fn invalid(key: &str, reason: impl std::fmt::Display) -> RebuildError {
     }
 }
 
-async fn inventory(container: &ContainerClient) -> Result<Vec<Artifact>, RebuildError> {
-    let mut artifacts = BTreeMap::new();
-    for key in storage::list_keys(container, "packages/source/").await? {
-        if key.ends_with(".tar.gz") {
-            let artifact = Artifact::parse(&key)?;
-            artifacts.insert(key, artifact);
-        }
-    }
-    Ok(artifacts.into_values().collect())
+async fn inventory(container: &ContainerClient) -> Result<Vec<SourceArtifact>, RebuildError> {
+    let mut keys = storage::list_keys(container, "packages/source/").await?;
+    keys.sort_unstable();
+    keys.dedup();
+    keys.iter()
+        .filter(|key| key.ends_with(".tar.gz"))
+        .map(|key| SourceArtifact::parse(key))
+        .collect()
 }
 
 fn is_missing(error: &RebuildError) -> bool {
@@ -81,13 +78,14 @@ pub async fn rebuild(container: &ContainerClient, full: bool) -> Result<usize, R
     for artifact in &artifacts {
         let key = artifact.description_key();
         let bytes = if full {
-            let archive = storage::read_bounded(container, &artifact.key, MAX_ARCHIVE).await?;
-            let package = artifact.package.clone();
+            let archive_key = artifact.archive_key();
+            let archive = storage::read_bounded(container, &archive_key, MAX_ARCHIVE).await?;
+            let package = artifact.package().to_owned();
             let bytes = tokio::task::spawn_blocking(move || {
                 r_archive::source_description(&archive, &package)
             })
             .await?
-            .map_err(|e| invalid(&artifact.key, e))?;
+            .map_err(|e| invalid(&archive_key, e))?;
             let saved = storage::read_bounded(container, &key, MAX_DESCRIPTION)
                 .await
                 .map_err(RebuildError::from);
@@ -122,14 +120,14 @@ pub async fn rebuild(container: &ContainerClient, full: bool) -> Result<usize, R
     }
     storage::write(
         container,
-        "indexes/source/PACKAGES.gz",
+        &Target::Source.index_key(IndexFormat::Gzip),
         compressed,
         "application/gzip",
     )
     .await?;
     storage::write(
         container,
-        "indexes/source/PACKAGES",
+        &Target::Source.index_key(IndexFormat::Plain),
         text.into_bytes(),
         "text/plain; charset=utf-8",
     )

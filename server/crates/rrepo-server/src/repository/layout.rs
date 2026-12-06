@@ -1,13 +1,9 @@
+use std::fmt;
+
+use r_metadata::Version;
 use r_packages::PackageRecord;
 
 use super::{RebuildError, invalid};
-
-#[derive(Clone, Copy)]
-pub(crate) enum BinaryKind {
-    Windows,
-    Macos,
-    Linux,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum IndexFormat {
@@ -17,49 +13,64 @@ pub(crate) enum IndexFormat {
 
 pub(crate) enum Target {
     Source,
-    Binary(BinaryTarget),
+    Windows {
+        r_series: RSeries,
+    },
+    Macos {
+        platform: Platform,
+        r_series: RSeries,
+    },
+    Linux {
+        platform: Platform,
+        r_series: RSeries,
+    },
 }
 
-pub(crate) struct BinaryTarget {
-    kind: BinaryKind,
-    platform: String,
-    r_series: String,
+#[derive(Debug)]
+pub(crate) struct RSeries {
+    major: u32,
+    minor: u32,
+}
+
+impl RSeries {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        let (major, minor) = value.split_once('.')?;
+        let series = Self {
+            major: major.parse().ok()?,
+            minor: minor.parse().ok()?,
+        };
+        (series.to_string() == value).then_some(series)
+    }
+}
+
+impl fmt::Display for RSeries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Platform(String);
+
+impl Platform {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        valid_platform(value).then(|| Self(value.into()))
+    }
+}
+
+impl fmt::Display for Platform {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 impl Target {
-    pub(crate) fn binary(kind: BinaryKind, platform: Option<&str>, r_series: &str) -> Option<Self> {
-        let (major, minor) = r_series.split_once('.')?;
-        if ![major, minor].iter().all(|part| {
-            part.parse::<u32>()
-                .is_ok_and(|number| number.to_string() == *part)
-        }) {
-            return None;
-        }
-        let platform = match kind {
-            BinaryKind::Windows => "windows-x86_64".to_owned(),
-            BinaryKind::Macos | BinaryKind::Linux => {
-                let platform = platform?;
-                if !valid_platform(platform) {
-                    return None;
-                }
-                let os = match kind {
-                    BinaryKind::Macos => "macos",
-                    _ => "linux",
-                };
-                format!("{os}-{platform}")
-            }
-        };
-        Some(Self::Binary(BinaryTarget {
-            kind,
-            platform,
-            r_series: r_series.to_owned(),
-        }))
-    }
-
     fn directory(&self) -> String {
         match self {
             Self::Source => "source".into(),
-            Self::Binary(target) => format!("binary/{}/{}", target.platform, target.r_series),
+            Self::Windows { r_series } => format!("binary/windows-x86_64/{r_series}"),
+            Self::Macos { platform, r_series } => format!("binary/macos-{platform}/{r_series}"),
+            Self::Linux { platform, r_series } => format!("binary/linux-{platform}/{r_series}"),
         }
     }
 
@@ -73,21 +84,12 @@ impl Target {
 
     pub(crate) fn archive_key(&self, filename: &str) -> Option<String> {
         let extension = match self {
-            Self::Source => ".tar.gz",
-            Self::Binary(target) => match target.kind {
-                BinaryKind::Windows => ".zip",
-                BinaryKind::Macos => ".tgz",
-                BinaryKind::Linux => ".tar.gz",
-            },
+            Self::Source | Self::Linux { .. } => ".tar.gz",
+            Self::Windows { .. } => ".zip",
+            Self::Macos { .. } => ".tgz",
         };
         let mut stem = filename.strip_suffix(extension)?;
-        if matches!(
-            self,
-            Self::Binary(BinaryTarget {
-                kind: BinaryKind::Linux,
-                ..
-            })
-        ) {
+        if matches!(self, Self::Linux { .. }) {
             // R CMD INSTALL --build includes the platform in Linux archive names.
             if let Some((identity, platform)) = stem.split_once("_R_") {
                 if !valid_platform(platform) {
@@ -115,14 +117,12 @@ fn valid_platform(platform: &str) -> bool {
 }
 
 #[derive(Debug)]
-pub(super) struct Artifact {
-    pub(super) key: String,
-    pub(super) package: String,
-    pub(super) version: String,
-    pub(super) filename: String,
+pub(super) struct SourceArtifact {
+    package: String,
+    version: Version,
 }
 
-impl Artifact {
+impl SourceArtifact {
     pub(super) fn parse(key: &str) -> Result<Self, RebuildError> {
         let parts: Vec<_> = key.split('/').collect();
         if parts.len() != 5 || parts[0] != "packages" || parts[1] != "source" {
@@ -131,26 +131,41 @@ impl Artifact {
                 "expected packages/source/<package>/<version>/<package>_<version>.tar.gz",
             ));
         }
-        let filename = format!("{}_{}.tar.gz", parts[2], parts[3]);
         PackageRecord::builder(parts[2], parts[3]).map_err(|e| invalid(key, e))?;
-        if filename != parts[4] {
+        let artifact = Self {
+            package: parts[2].into(),
+            version: parts[3].parse::<Version>().map_err(|e| invalid(key, e))?,
+        };
+        if artifact.filename() != parts[4] {
             return Err(invalid(
                 key,
                 "archive filename disagrees with its directory",
             ));
         }
-        Ok(Self {
-            key: key.to_owned(),
-            package: parts[2].into(),
-            version: parts[3].into(),
-            filename,
-        })
+        Ok(artifact)
+    }
+
+    pub(super) fn package(&self) -> &str {
+        &self.package
+    }
+
+    pub(super) fn version(&self) -> &Version {
+        &self.version
+    }
+
+    pub(super) fn filename(&self) -> String {
+        format!("{}_{}.tar.gz", self.package, self.version)
+    }
+
+    pub(super) fn archive_key(&self) -> String {
+        format!("{}/{}", self.directory(), self.filename())
     }
 
     pub(super) fn description_key(&self) -> String {
-        format!(
-            "packages/source/{}/{}/DESCRIPTION",
-            self.package, self.version
-        )
+        format!("{}/DESCRIPTION", self.directory())
+    }
+
+    fn directory(&self) -> String {
+        format!("packages/source/{}/{}", self.package, self.version)
     }
 }
