@@ -7,11 +7,12 @@ use std::{
 use clap::{Parser, Subcommand, ValueEnum};
 use r_metadata::Version;
 use rrepo_server::repository::{RSeries, upload::ArtifactKind};
-use rrepo_server::storage::{self, Storage};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use url::Url;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+use crate::connection::{ConfigError, Connection, parse_account, parse_bucket, parse_endpoint};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Provider {
     Azure,
@@ -27,35 +28,76 @@ pub(crate) struct Args {
     #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
     pub(crate) listen: SocketAddr,
     #[command(flatten)]
-    pub(crate) connection: Connection,
+    pub(crate) connection: Option<ConnectionArgs>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, clap::Args, Serialize, Deserialize)]
-#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
-pub(crate) struct Connection {
+#[derive(Debug, clap::Args, Deserialize)]
+#[group(requires_all = ["storage", "bucket"])]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct ConnectionArgs {
     /// Object storage provider.
-    #[arg(long, env = "RREPO_STORAGE", value_enum)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) storage: Option<Provider>,
+    #[arg(long, env = "RREPO_STORAGE", value_enum, required = false)]
+    storage: Provider,
     /// Existing S3 bucket or Azure blob container.
-    #[arg(long, env = "RREPO_BUCKET")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) bucket: Option<String>,
+    #[arg(long, env = "RREPO_BUCKET", required = false, value_parser = parse_bucket)]
+    bucket: String,
     /// Override the service URL; include the account path for Azurite.
-    #[arg(long, env = "RREPO_ENDPOINT")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) endpoint: Option<Url>,
+    #[arg(long, env = "RREPO_ENDPOINT", value_parser = parse_endpoint)]
+    endpoint: Option<Url>,
     /// Azure storage account name (not a tenant or subscription).
-    #[arg(long, env = "RREPO_AZURE_STORAGE_ACCOUNT")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) azure_storage_account: Option<String>,
+    #[arg(long, env = "RREPO_AZURE_STORAGE_ACCOUNT", required_if_eq("storage", "azure"), value_parser = parse_account, conflicts_with = "s3_force_path_style")]
+    azure_storage_account: Option<String>,
     /// Additional trusted PEM certificate for a custom Azure endpoint.
-    #[arg(long, env = "RREPO_AZURE_CA_CERT")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) azure_ca_cert: Option<PathBuf>,
+    #[arg(
+        long,
+        env = "RREPO_AZURE_CA_CERT",
+        requires = "azure_storage_account",
+        conflicts_with = "s3_force_path_style"
+    )]
+    azure_ca_cert: Option<PathBuf>,
     /// Use path-style S3 addressing, for example with a local emulator.
     #[arg(long, env = "RREPO_S3_FORCE_PATH_STYLE")]
-    pub(crate) s3_force_path_style: bool,
+    #[serde(default)]
+    s3_force_path_style: bool,
+}
+
+impl TryFrom<ConnectionArgs> for Connection {
+    type Error = ConfigError;
+
+    fn try_from(args: ConnectionArgs) -> Result<Self, Self::Error> {
+        let bucket = parse_bucket(&args.bucket)?;
+        let endpoint = args
+            .endpoint
+            .as_ref()
+            .map(|url| parse_endpoint(url.as_str()))
+            .transpose()?;
+        match args.storage {
+            Provider::Azure => {
+                if args.s3_force_path_style {
+                    return Err(ConfigError("--s3-force-path-style requires S3"));
+                }
+                let account = args
+                    .azure_storage_account
+                    .ok_or(ConfigError("Azure requires --azure-storage-account"))?;
+                Ok(Self::Azure {
+                    account: parse_account(&account)?,
+                    bucket,
+                    endpoint,
+                    ca_cert: args.azure_ca_cert,
+                })
+            }
+            Provider::S3 => {
+                if args.azure_storage_account.is_some() || args.azure_ca_cert.is_some() {
+                    return Err(ConfigError("Azure options require --storage azure"));
+                }
+                Ok(Self::S3 {
+                    bucket,
+                    endpoint,
+                    force_path_style: args.s3_force_path_style,
+                })
+            }
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -108,91 +150,4 @@ pub(crate) struct UploadArgs {
 
 pub(crate) fn interactive() -> bool {
     stdin().is_terminal() && stderr().is_terminal()
-}
-
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
-#[error("invalid configuration: {0}")]
-pub(crate) struct ConfigError(&'static str);
-
-impl Connection {
-    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
-        let provider = self.storage.ok_or(ConfigError("--storage is required"))?;
-        let bucket = self
-            .bucket
-            .as_deref()
-            .ok_or(ConfigError("--bucket is required"))?;
-        if self.endpoint.as_ref().is_some_and(|endpoint| {
-            !matches!(endpoint.scheme(), "http" | "https")
-                || endpoint.host_str().is_none()
-                || !endpoint.username().is_empty()
-                || endpoint.password().is_some()
-                || endpoint.query().is_some()
-                || endpoint.fragment().is_some()
-        }) {
-            return Err(ConfigError(
-                "endpoint must be an HTTP(S) URL without credentials, query, or fragment",
-            ));
-        }
-        if bucket.trim().is_empty() || bucket.contains('/') {
-            return Err(ConfigError(
-                "bucket must be a nonempty bucket or container name",
-            ));
-        }
-        match provider {
-            Provider::Azure => {
-                if self.azure_storage_account.as_ref().is_none_or(|account| {
-                    account.is_empty()
-                        || !account
-                            .bytes()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-                }) {
-                    return Err(ConfigError(
-                        "Azure requires --azure-storage-account with a valid storage account name",
-                    ));
-                }
-                if self.s3_force_path_style {
-                    return Err(ConfigError("--s3-force-path-style requires S3"));
-                }
-            }
-            Provider::S3 => {
-                if self.azure_storage_account.is_some() || self.azure_ca_cert.is_some() {
-                    return Err(ConfigError("Azure options require --storage azure"));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn connect(&self) -> Result<Storage, super::Error> {
-        let bucket = self
-            .bucket
-            .as_deref()
-            .ok_or(ConfigError("--bucket is required"))?;
-        match self.storage.ok_or(ConfigError("--storage is required"))? {
-            Provider::Azure => {
-                let account = self
-                    .azure_storage_account
-                    .as_deref()
-                    .ok_or(ConfigError("Azure storage account is required"))?;
-                let endpoint = self.endpoint.clone().map_or_else(
-                    || {
-                        Url::parse(&format!("https://{account}.blob.core.windows.net"))
-                            .map_err(|_| ConfigError("invalid Azure storage account"))
-                    },
-                    Ok,
-                )?;
-                Ok(storage::azure_client(
-                    endpoint,
-                    bucket,
-                    self.azure_ca_cert.as_deref(),
-                )?)
-            }
-            Provider::S3 => Ok(storage::s3_client(
-                bucket.to_owned(),
-                self.endpoint.as_ref().map(Url::as_str),
-                self.s3_force_path_style,
-            )
-            .await),
-        }
-    }
 }

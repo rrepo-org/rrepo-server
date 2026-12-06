@@ -7,11 +7,12 @@ use rrepo_server::repository::{
 
 use crate::{
     Error,
-    cli::{Connection, UploadArgs, interactive},
+    cli::{UploadArgs, interactive},
+    connection::Connection,
     connections::{connect, resolve},
 };
 
-pub(crate) async fn run(connection: Connection, options: UploadArgs) -> Result<(), Error> {
+pub(crate) async fn run(connection: Option<Connection>, options: UploadArgs) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("Upload packages")?;
     }

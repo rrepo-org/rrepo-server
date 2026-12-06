@@ -10,7 +10,8 @@ The Rust workspace lives in `server/`. It currently contains:
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
 owns argument parsing, logging setup, dispatch, and error reporting. Each handler
 in `commands/` owns its connection prompts, form lifecycle, and progress cleanup;
-`error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
+`connection.rs` holds complete Azure/S3 connection settings, and `connections.rs`
+handles forms and history. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
 and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
@@ -75,10 +76,14 @@ You can edit or remove entries in this TOML file.
 With no storage arguments or environment settings, an interactive command offers
 recent connections and **New connection**. Supplying any connection flags or
 environment settings bypasses the connection form and requires complete, valid
-configuration. Partial settings produce an error; they are never supplemented by
-prompts or history. Serving and noninteractive commands neither select from history
+configuration. Clap rejects incomplete argument groups before command dispatch;
+they are never supplemented by prompts or history. Serving and noninteractive commands neither select from history
 nor write it: they require explicit configuration. To retain history in Docker,
 mount the container user's config directory persistently.
+
+CLI arguments and the connection form produce the same complete Azure/S3 settings.
+Required provider fields are present in that type; commands do not revalidate it.
+Saved TOML is checked when deserialized, retaining the existing file format.
 
 Azure tries the SDK's managed identity credential, then its Azure CLI credential.
 On your machine, install Azure CLI and run `az login`; on Azure, enable managed

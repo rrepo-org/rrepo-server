@@ -1,10 +1,11 @@
 use crate::{
     Error,
-    cli::{Connection, interactive},
+    cli::interactive,
+    connection::Connection,
     connections::{connect, resolve},
 };
 
-pub(crate) async fn run(connection: Connection) -> Result<(), Error> {
+pub(crate) async fn run(connection: Option<Connection>) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("Repository writer lock")?;
     }

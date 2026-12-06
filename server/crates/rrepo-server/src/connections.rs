@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error,
-    cli::{Connection, Provider, interactive},
+    cli::{Provider, interactive},
+    connection::{Connection, parse_account, parse_bucket, parse_endpoint},
     storage::Storage,
 };
 
@@ -34,18 +35,17 @@ fn read(path: &Path) -> Result<History, Error> {
     };
     let history: History = toml::from_str(&text)
         .map_err(|error| Error::History(format!("{}: {error}", path.display())))?;
-    for connection in &history.connections {
-        connection
-            .validate()
-            .map_err(|error| Error::History(format!("{}: {error}", path.display())))?;
-    }
     Ok(history)
 }
 
-pub(crate) fn resolve(connection: Connection) -> Result<Connection, Error> {
-    if connection != Connection::default() || !interactive() {
-        connection.validate()?;
+pub(crate) fn resolve(connection: Option<Connection>) -> Result<Connection, Error> {
+    if let Some(connection) = connection {
         return Ok(connection);
+    }
+    if !interactive() {
+        return Err(Error::InputRequired(
+            "provide connection settings or use an interactive terminal".into(),
+        ));
     }
 
     let mut history = read(&path()?)?;
@@ -64,25 +64,22 @@ pub(crate) fn resolve(connection: Connection) -> Result<Connection, Error> {
             return Ok(history.connections.remove(index));
         }
     }
-    let connection = prompt()?;
-    connection.validate()?;
-    Ok(connection)
+    prompt()
 }
 
 fn label(connection: &Connection) -> String {
-    let bucket = connection.bucket.as_deref().unwrap_or_default();
-    let label = match connection.storage {
-        Some(Provider::Azure) => format!(
-            "Azure · {} / {bucket}",
-            connection
-                .azure_storage_account
-                .as_deref()
-                .unwrap_or_default()
-        ),
-        Some(Provider::S3) => format!("S3 · {bucket}"),
-        None => unreachable!("stored connections are validated before display"),
+    let (label, endpoint) = match connection {
+        Connection::Azure {
+            account,
+            bucket,
+            endpoint,
+            ..
+        } => (format!("Azure · {account} / {bucket}"), endpoint),
+        Connection::S3 {
+            bucket, endpoint, ..
+        } => (format!("S3 · {bucket}"), endpoint),
     };
-    match &connection.endpoint {
+    match endpoint {
         Some(endpoint) => format!("{label} · {endpoint}"),
         None => label,
     }
@@ -93,51 +90,81 @@ fn prompt() -> Result<Connection, Error> {
         .item(Provider::Azure, "Azure Blob Storage", "")
         .item(Provider::S3, "S3", "experimental")
         .interact()?;
-    let mut connection = Connection {
-        storage: Some(provider),
-        ..Connection::default()
-    };
-    if provider == Provider::Azure {
-        connection.azure_storage_account =
-            Some(cliclack::input("Azure storage account").interact()?);
-    }
-    let label = match provider {
-        Provider::Azure => "Blob container",
-        Provider::S3 => "S3 bucket",
-    };
-    connection.bucket = Some(cliclack::input(label).interact()?);
-    let endpoint: String = cliclack::input("Custom endpoint (optional)")
-        .placeholder("Leave empty for the provider's default endpoint")
-        .required(false)
-        .interact()?;
-    if !endpoint.is_empty() {
-        connection.endpoint = Some(
-            endpoint
-                .parse()
-                .map_err(|error| Error::InputRequired(format!("invalid endpoint: {error}")))?,
-        );
-        match provider {
-            Provider::S3 => {
-                connection.s3_force_path_style = cliclack::confirm("Use path-style S3 addressing?")
-                    .initial_value(false)
-                    .interact()?;
-            }
-            Provider::Azure => {
+    match provider {
+        Provider::Azure => {
+            let account = cliclack::input("Azure storage account")
+                .validate(|value: &String| parse_account(value).map(|_| ()))
+                .interact()?;
+            let bucket = cliclack::input("Blob container")
+                .validate(|value: &String| parse_bucket(value).map(|_| ()))
+                .interact()?;
+            let endpoint = prompt_endpoint()?;
+            let ca_cert = if endpoint.is_some() {
                 let cert: String = cliclack::input("Additional CA certificate path (optional)")
                     .required(false)
                     .interact()?;
-                if !cert.is_empty() {
-                    connection.azure_ca_cert = Some(cert.into());
+                if cert.is_empty() {
+                    None
+                } else {
+                    Some(cert.into())
                 }
-            }
+            } else {
+                None
+            };
+            Ok(Connection::Azure {
+                account,
+                bucket,
+                endpoint,
+                ca_cert,
+            })
+        }
+        Provider::S3 => {
+            let bucket = cliclack::input("S3 bucket")
+                .validate(|value: &String| parse_bucket(value).map(|_| ()))
+                .interact()?;
+            let endpoint = prompt_endpoint()?;
+            let force_path_style = if endpoint.is_some() {
+                cliclack::confirm("Use path-style S3 addressing?")
+                    .initial_value(false)
+                    .interact()?
+            } else {
+                false
+            };
+            Ok(Connection::S3 {
+                bucket,
+                endpoint,
+                force_path_style,
+            })
         }
     }
-    Ok(connection)
+}
+
+fn prompt_endpoint() -> Result<Option<url::Url>, Error> {
+    let endpoint: String = cliclack::input("Custom endpoint (optional)")
+        .placeholder("Leave empty for the provider's default endpoint")
+        .required(false)
+        .validate(|value: &String| {
+            if value.is_empty() {
+                Ok(())
+            } else {
+                parse_endpoint(value).map(|_| ())
+            }
+        })
+        .interact()?;
+    if endpoint.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(parse_endpoint(&endpoint)?))
+    }
 }
 
 fn remember(mut connection: Connection) -> Result<(), Error> {
-    if let Some(cert) = &connection.azure_ca_cert {
-        connection.azure_ca_cert = Some(std::fs::canonicalize(cert)?);
+    if let Connection::Azure {
+        ca_cert: Some(cert),
+        ..
+    } = &mut connection
+    {
+        *cert = std::fs::canonicalize(&*cert)?;
     }
     let path = path()?;
     let mut history = read(&path)?;
@@ -183,6 +210,7 @@ bucket = "packages"
 azure-storage-account = "example"
 endpoint = "https://example.test/account"
 azure-ca-cert = "/certs/ca.pem"
+s3-force-path-style = false
 
 [[connections]]
 storage = "s3"
@@ -193,11 +221,16 @@ s3-force-path-style = true
         std::fs::write(&path, text).unwrap();
         let history = read(&path).unwrap();
         assert_eq!(history.connections.len(), 2);
-        assert_eq!(
-            history.connections[0].azure_ca_cert.as_deref(),
-            Some(Path::new("/certs/ca.pem"))
+        assert!(
+            matches!(&history.connections[0], Connection::Azure { ca_cert: Some(cert), .. } if cert == Path::new("/certs/ca.pem"))
         );
-        assert!(history.connections[1].s3_force_path_style);
+        assert!(matches!(
+            &history.connections[1],
+            Connection::S3 {
+                force_path_style: true,
+                ..
+            }
+        ));
         let serialized = toml::to_string_pretty(&history).unwrap();
         let restored: History = toml::from_str(&serialized).unwrap();
         assert_eq!(restored.connections, history.connections);

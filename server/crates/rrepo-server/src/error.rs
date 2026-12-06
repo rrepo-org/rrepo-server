@@ -1,4 +1,4 @@
-use crate::{cli, storage};
+use crate::{connection::ConfigError, storage};
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub(crate) enum Error {
@@ -18,7 +18,7 @@ pub(crate) enum Error {
     Repository(#[from] rrepo_server::repository::Error),
     #[error(transparent)]
     #[diagnostic(transparent)]
-    Configuration(#[from] cli::ConfigError),
+    Configuration(#[from] ConfigError),
     #[error("cannot access configured bucket: {0}")]
     Storage(#[from] storage::Error),
     #[error("I/O failed: {0}")]
