@@ -61,7 +61,7 @@ async fn reads_azurite_without_exposing_mutations() -> TestResult {
     );
     assert_eq!(
         container
-            .blob_client("empty")
+            .blob_client("packages/source/empty/1.0/empty_1.0.tar.gz")
             .get_properties()
             .await?
             .blob
@@ -84,7 +84,7 @@ async fn seed(container: &ContainerClient, payload: &[u8]) -> TestResult {
             "packages/source/example/1.0/example_1.0.tar.gz",
             payload.to_vec(),
         ),
-        ("empty", Vec::new()),
+        ("packages/source/empty/1.0/empty_1.0.tar.gz", Vec::new()),
         ("names/space and % sign.txt", b"special key".to_vec()),
     ] {
         container
@@ -97,7 +97,11 @@ async fn seed(container: &ContainerClient, payload: &[u8]) -> TestResult {
 }
 
 async fn assert_listing_unavailable(http: &Client, base: &str) -> TestResult {
-    for path in ["blobs", "blobs?prefix=packages/&limit=2&marker=test"] {
+    for path in [
+        "blobs",
+        "blobs?prefix=packages/&limit=2&marker=test",
+        "blobs/packages/source/example/1.0/example_1.0.tar.gz",
+    ] {
         for method in [Method::GET, Method::HEAD] {
             assert_eq!(
                 http.request(method, format!("{base}/{path}"))
@@ -112,7 +116,7 @@ async fn assert_listing_unavailable(http: &Client, base: &str) -> TestResult {
 }
 
 async fn assert_downloads(http: &Client, base: &str, payload: &[u8]) -> TestResult {
-    let url = format!("{base}/blobs/packages/source/example/1.0/example_1.0.tar.gz");
+    let url = format!("{base}/src/contrib/example_1.0.tar.gz");
     let response = http.get(&url).send().await?.error_for_status()?;
     assert_eq!(response.content_length(), Some(payload.len() as u64));
     assert_eq!(
@@ -125,7 +129,7 @@ async fn assert_downloads(http: &Client, base: &str, payload: &[u8]) -> TestResu
     assert_eq!(head.headers()["content-length"], payload.len().to_string());
     assert!(head.bytes().await?.is_empty());
     assert!(
-        http.get(format!("{base}/blobs/empty"))
+        http.get(format!("{base}/src/contrib/empty_1.0.tar.gz"))
             .send()
             .await?
             .error_for_status()?
@@ -134,7 +138,7 @@ async fn assert_downloads(http: &Client, base: &str, payload: &[u8]) -> TestResu
             .is_empty()
     );
     assert_eq!(
-        http.get(format!("{base}/blobs/missing"))
+        http.get(format!("{base}/src/contrib/missing_1.0.tar.gz"))
             .send()
             .await?
             .status(),
@@ -144,18 +148,16 @@ async fn assert_downloads(http: &Client, base: &str, payload: &[u8]) -> TestResu
         http.get(format!("{base}/blobs/names/space%20and%20%25%20sign.txt"))
             .send()
             .await?
-            .error_for_status()?
-            .text()
-            .await?,
-        "special key"
+            .status(),
+        StatusCode::NOT_FOUND
     );
     Ok(())
 }
 
 async fn assert_read_only(http: &Client, base: &str) -> TestResult {
     for path in [
-        "blobs/empty",
-        "blobs/packages/source/example/1.0/example_1.0.tar.gz",
+        "src/contrib/empty_1.0.tar.gz",
+        "src/contrib/example_1.0.tar.gz",
     ] {
         for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
             assert_eq!(

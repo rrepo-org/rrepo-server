@@ -1,19 +1,15 @@
-//! Minimal read-only HTTP access to an Azure blob container.
-
-use crate::{repository, storage};
-
 use axum::{
-    Router,
     body::Body,
-    extract::{Path, State},
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
 };
 use azure_core::error::ErrorKind;
 use azure_storage_blobs::prelude::ContainerClient;
+
+use crate::storage;
+
 #[derive(Debug, thiserror::Error)]
-enum ReadError {
+pub(super) enum ReadError {
     #[error("repository file not found")]
     NotFound,
     #[error("blob storage request failed")]
@@ -41,38 +37,17 @@ impl IntoResponse for ReadError {
     }
 }
 
-/// Builds the read-only router for an existing container.
-///
-/// `GET` and `HEAD /blobs/{key}` read individual objects.
-/// No route creates, updates, or deletes storage objects.
-pub fn router(container: ContainerClient) -> Router {
-    Router::new()
-        .route("/healthz", get(|| async { StatusCode::OK }))
-        .route("/blobs/{*key}", get(read_blob))
-        .route("/src/contrib/{filename}", get(read_source))
-        .with_state(container)
-}
-
-async fn read_source(
-    State(container): State<ContainerClient>,
-    Path(filename): Path<String>,
+pub(super) async fn serve(
+    container: &ContainerClient,
+    key: &str,
     method: Method,
 ) -> Result<Response, ReadError> {
-    let key = repository::source_key(&filename).ok_or(ReadError::NotFound)?;
-    read_blob(State(container), Path(key), method).await
-}
-
-async fn read_blob(
-    State(container): State<ContainerClient>,
-    Path(key): Path<String>,
-    method: Method,
-) -> Result<Response, ReadError> {
-    let properties = storage::properties(&container, &key).await?;
+    let properties = storage::properties(container, key).await?;
     let etag = properties.etag.to_string();
     let body = if method == Method::HEAD || properties.content_length == 0 {
         Body::empty()
     } else {
-        Body::from_stream(storage::download(&container, &key, etag.clone()))
+        Body::from_stream(storage::download(container, key, etag.clone()))
     };
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, properties.content_type)

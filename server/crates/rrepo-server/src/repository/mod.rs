@@ -10,7 +10,7 @@ use azure_storage_blobs::prelude::ContainerClient;
 
 use crate::storage;
 use layout::Artifact;
-pub(crate) use layout::source_key;
+pub(crate) use layout::{BinaryKind, IndexFormat, Target};
 
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 const MAX_DESCRIPTION: u64 = 1024 * 1024;
