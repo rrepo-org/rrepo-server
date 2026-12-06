@@ -48,6 +48,11 @@ requires HTTPS. Local integration tests simulate the identity endpoint.
 rrepo-server --storage azure --azure-storage-account mypackages --bucket cran
 ```
 
+**AWS S3 support is experimental, with best-effort emulator testing.** Azure is
+the primary supported backend. The containerized upload/delete test covers Azure
+only; the existing S3 tests cover reads, rebuilding, and basic writer locking,
+with the conditional-delete limitation described below.
+
 S3 uses the AWS SDK's normal credential and region provider chains, including
 standard environment variables, profiles, and workload credentials. There are
 no duplicate application flags for AWS keys or region.
@@ -269,9 +274,10 @@ reports that changes may be partial. Stop the writer, clear the lock, and use
 `rebuild --full` to recover derived data before retrying. Rebuild now covers source
 and binary targets, and treats their stored target paths as authoritative.
 
-Upload/delete and interactive prompts remain outside the end-to-end coverage
-described below. The renv test seeds storage directly and exercises full rebuilding,
-source and binary index generation, and package installation through HTTP.
+The Azure CLI image test covers batch upload, replacement, deletion, and index
+updates. Interactive terminal prompts remain outside automated coverage. The
+renv test seeds storage directly and exercises full rebuilding, source and binary
+index generation, and package installation through HTTP.
 
 HTTP upload/delete APIs, latest-only indexes, Entra HTTP authentication, automated
 image publishing, and Terraform modules remain future work.
@@ -362,8 +368,9 @@ cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locke
 Documentation tests run separately because Nextest does not run them.
 
 The integration tests require a running Docker daemon. Tests live in
-`tests/integration/`, grouped into reads, binaries, rebuilding, locking, and package managers. Backend modules
-contains its Azure and S3 tests beside their shared assertions. The `support/`
+`tests/integration/`, grouped into reads, binaries, rebuilding, locking, mutations,
+and package managers. Backend modules
+contain their Azure and S3 tests beside shared assertions. The `support/`
 module handles backend provisioning, subprocesses, and fixture bytes. Environment changes
 are confined to child processes; tests do not alter the runner's credentials.
 
@@ -416,6 +423,18 @@ those checks after restoring a lockfile into an empty library. It also downloads
 both source and binary forms of `azidentity` and checks their DESCRIPTION files.
 The binary index explicitly excludes the source-only package. The test does not
 compile `azidentity` from source or run Rig/RPX.
+
+The mutation test automatically builds the Ubuntu CI image through Bake, copies
+the package fixtures into it, and executes the actual `rrepo-server` CLI there.
+It uses Azurite and the same simulated managed identity endpoint as the runtime
+image test; no credentials or storage service need to be supplied by the caller.
+This test is Azure-only. It uploads all 21 source/binary archives in one batch,
+checks archives, DESCRIPTION sidecars, and both index formats, rejects invalid
+inputs and overwrites, verifies `--force` repairs replaced bytes, and deletes a
+package version across all targets while retaining other versions. It also checks
+empty indexes, absent-version deletion, unchanged unrelated objects, and that
+upload/delete wait for an existing writer lock. The CI image is therefore built
+by the full test suite alongside the runtime and renv client images.
 
 See `server/crates/r-archive/VENDORED.md` for the upstream revision, license,
 and local changes.

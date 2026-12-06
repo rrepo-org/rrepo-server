@@ -7,7 +7,7 @@ use reqwest::Client;
 use rrepo_server::storage::Storage;
 use sha2::{Digest, Sha256};
 use testcontainers::{
-    ContainerAsync, GenericImage, ImageExt,
+    ContainerAsync, ContainerRequest, GenericImage, ImageExt,
     core::{Host, IntoContainerPort, WaitFor},
     runners::AsyncRunner,
 };
@@ -44,15 +44,23 @@ impl Fixture {
         network: &str,
         name: &str,
     ) -> TestResult<ContainerAsync<GenericImage>> {
+        let image = GenericImage::new("rrepo-server", "dev")
+            .with_exposed_port(8080.tcp())
+            .with_wait_for(WaitFor::message_on_stdout("serving read-only blobs"));
+        Ok(self
+            .azure_image(image)?
+            .with_network(network)
+            .with_container_name(name)
+            .start()
+            .await?)
+    }
+
+    pub fn azure_image(&self, image: GenericImage) -> TestResult<ContainerRequest<GenericImage>> {
         let certificate = self
             .environment
             .get("RREPO_AZURE_CA_CERT")
             .ok_or("Azure fixture required")?;
-        let mut image = GenericImage::new("rrepo-server", "dev")
-            .with_exposed_port(8080.tcp())
-            .with_wait_for(WaitFor::message_on_stdout("serving read-only blobs"))
-            .with_network(network)
-            .with_container_name(name)
+        let mut image = image
             .with_host("host.docker.internal", Host::HostGateway)
             .with_copy_to("/test/ca.pem", PathBuf::from(certificate));
         for (key, value) in &self.environment {
@@ -67,7 +75,7 @@ impl Fixture {
             };
             image = image.with_env_var(key, value);
         }
-        Ok(image.start().await?)
+        Ok(image)
     }
 
     pub async fn start(backend: Backend) -> TestResult<Self> {

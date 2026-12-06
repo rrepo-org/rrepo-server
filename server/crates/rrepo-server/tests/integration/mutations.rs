@@ -1,0 +1,278 @@
+use std::{collections::BTreeMap, io::Read, path::PathBuf, time::Duration};
+
+use r_packages::Packages;
+use rrepo_server::repository::lock::{self, WriteLock};
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
+    core::{CmdWaitFor, ExecCommand},
+    runners::AsyncRunner,
+};
+use tokio::{process::Command, time::timeout};
+
+use crate::{
+    data::{BINARIES, SOURCES},
+    support::{Backend, Fixture, TestResult, fixture_bytes},
+};
+
+#[tokio::test]
+async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let build = Command::new("docker")
+        .current_dir(crate_root.join("../../.."))
+        .args(["buildx", "bake", "ci", "--load"])
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let fixture = Fixture::start(Backend::Azure).await?;
+    let cli = fixture
+        .azure_image(GenericImage::new("rrepo-server", "dev-ci"))?
+        .with_cmd(["sleep", "infinity"])
+        .with_copy_to("/fixtures", crate_root.join("tests/fixtures"))
+        .start()
+        .await?;
+
+    check_invalid_inputs(&fixture, &cli).await?;
+    let files: Vec<_> = SOURCES
+        .iter()
+        .map(|row| row.0)
+        .chain(BINARIES.iter().map(|row| row.0))
+        .map(|file| format!("/fixtures/{file}"))
+        .collect();
+    let mut args = vec!["upload"];
+    args.extend(files.iter().map(String::as_str));
+    // Both mutation commands must wait for the existing repository writer.
+    run_after_unlock(&fixture, &cli, &args).await?;
+    let mut indexes = check_uploaded(&fixture).await?;
+    check_indexes(&fixture, &indexes).await?;
+    check_replacement(&fixture, &cli).await?;
+    check_indexes(&fixture, &indexes).await?;
+
+    // Deleting a source-only package leaves every binary object/index untouched.
+    let before = fixture.snapshot().await?;
+    run_after_unlock(&fixture, &cli, &["delete", "isocurrencies", "0.1.0"]).await?;
+    let after = fixture.snapshot().await?;
+    for (key, etag) in &before {
+        if key.starts_with("packages/binary/") || key.starts_with("indexes/binary/") {
+            assert_eq!(after.get(key), Some(etag), "{key}");
+        }
+    }
+    assert!(!after.contains_key(SOURCES[1].2));
+    assert!(!after.contains_key(SOURCES[1].3));
+    indexes
+        .get_mut("indexes/source")
+        .unwrap()
+        .retain(|file| file != "isocurrencies_0.1.0.tar.gz");
+    check_indexes(&fixture, &indexes).await?;
+
+    for version in ["1.2.0", "1.1.0"] {
+        let before = fixture.snapshot().await?;
+        run(&cli, &["delete", "azidentity", version], true).await?;
+        let after = fixture.snapshot().await?;
+        let removed = format!("/azidentity/{version}/");
+        assert!(before.keys().any(|key| key.contains(&removed)));
+        for (key, etag) in &before {
+            if key.contains(&removed) {
+                assert!(!after.contains_key(key), "{key} survived deletion");
+            } else if key.starts_with("packages/") {
+                assert_eq!(after.get(key), Some(etag), "{key}");
+            }
+        }
+        for files in indexes.values_mut() {
+            files.retain(|file| !file.starts_with(&format!("azidentity_{version}")));
+        }
+        // After the second deletion, R 4.6 binary indexes must be empty.
+        check_indexes(&fixture, &indexes).await?;
+        assert!(lock::owner(&fixture.storage).await?.is_none());
+    }
+    let before = fixture.snapshot().await?;
+    run(&cli, &["delete", "azidentity", "1.2.0"], true).await?;
+    assert_eq!(
+        before,
+        fixture.snapshot().await?,
+        "absent version must be a no-op"
+    );
+    Ok(())
+}
+
+async fn run(
+    cli: &ContainerAsync<GenericImage>,
+    args: &[&str],
+    success: bool,
+) -> TestResult<String> {
+    let mut command = vec!["rrepo-server"];
+    command.extend_from_slice(args);
+    let mut output = timeout(
+        Duration::from_secs(90),
+        cli.exec(ExecCommand::new(command).with_cmd_ready_condition(CmdWaitFor::exit())),
+    )
+    .await??;
+    let stdout = String::from_utf8(output.stdout_to_vec().await?)?;
+    let stderr = String::from_utf8(output.stderr_to_vec().await?)?;
+    assert_eq!(
+        output.exit_code().await? == Some(0),
+        success,
+        "{args:?}\n{stdout}\n{stderr}"
+    );
+    Ok(stderr)
+}
+
+async fn run_after_unlock(
+    fixture: &Fixture,
+    cli: &ContainerAsync<GenericImage>,
+    args: &[&str],
+) -> TestResult {
+    let held = WriteLock::acquire(&fixture.storage).await?;
+    let before = fixture.snapshot().await?;
+    let mut command = vec!["rrepo-server"];
+    command.extend_from_slice(args);
+    let mut output = timeout(
+        Duration::from_secs(90),
+        cli.exec(ExecCommand::new(command).with_cmd_ready_condition(
+            CmdWaitFor::message_on_stdout("waiting for repository writer lock"),
+        )),
+    )
+    .await??;
+    assert_eq!(output.exit_code().await?, None);
+    assert_eq!(
+        before,
+        fixture.snapshot().await?,
+        "waiting command must not publish"
+    );
+    held.release(&fixture.storage).await?;
+    let stdout = timeout(Duration::from_secs(90), output.stdout_to_vec()).await??;
+    let stderr = output.stderr_to_vec().await?;
+    assert_eq!(
+        output.exit_code().await?,
+        Some(0),
+        "{}\n{}",
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    );
+    assert!(lock::owner(&fixture.storage).await?.is_none());
+    Ok(())
+}
+
+async fn check_invalid_inputs(fixture: &Fixture, cli: &ContainerAsync<GenericImage>) -> TestResult {
+    for args in [vec!["upload"], vec!["delete"], vec!["delete", "azidentity"]] {
+        run(cli, &args, false).await?;
+    }
+    let linux = BINARIES
+        .iter()
+        .find(|row| row.0.contains("linux-") && row.0.contains("/4.6/"))
+        .unwrap()
+        .0;
+    let path = format!("/fixtures/{linux}");
+    for (flag, value) in [
+        ("--kind", "source"),
+        ("--r-series", "4.5"),
+        ("--platform", "wrong-platform"),
+    ] {
+        let error = run(cli, &["upload", &path, flag, value], false).await?;
+        assert!(error.contains(flag), "{error}");
+    }
+    let source = format!("/fixtures/{}", SOURCES[1].0);
+    let error = run(cli, &["upload", &source, &source], false).await?;
+    assert!(error.contains("duplicate"), "{error}");
+    // A valid first input must not be published if a later archive is invalid.
+    let error = run(cli, &["upload", &source, "/fixtures/README.md"], false).await?;
+    assert!(!error.is_empty());
+    assert!(fixture.storage.list_keys("").await?.is_empty());
+    Ok(())
+}
+
+async fn check_uploaded(fixture: &Fixture) -> TestResult<BTreeMap<String, Vec<String>>> {
+    let mut indexes = BTreeMap::new();
+    for &(file, digest, key, description_key) in SOURCES {
+        let archive = fixture_bytes(file, digest)?;
+        assert_eq!(fixture.read(key).await?, archive);
+        let package = file.split_once('_').unwrap().0;
+        assert_eq!(
+            fixture.read(description_key).await?,
+            r_archive::package_description(&archive, package)?
+        );
+        indexes
+            .entry("indexes/source".into())
+            .or_insert_with(Vec::new)
+            .push(file.into());
+    }
+    for &(file, digest, description_digest, key, _, prefix) in BINARIES {
+        assert_eq!(fixture.read(key).await?, fixture_bytes(file, digest)?);
+        let (directory, filename) = key.rsplit_once('/').unwrap();
+        assert_eq!(
+            fixture.read(&format!("{directory}/DESCRIPTION")).await?,
+            fixture_bytes(&format!("{file}.DESCRIPTION"), description_digest)?
+        );
+        indexes
+            .entry(prefix.into())
+            .or_insert_with(Vec::new)
+            .push(filename.into());
+    }
+    assert_eq!(
+        fixture.storage.list_keys("packages/").await?.len(),
+        2 * (SOURCES.len() + BINARIES.len())
+    );
+    Ok(indexes)
+}
+
+async fn check_indexes(fixture: &Fixture, indexes: &BTreeMap<String, Vec<String>>) -> TestResult {
+    for (prefix, expected) in indexes {
+        let text = String::from_utf8(fixture.read(&format!("{prefix}/PACKAGES")).await?)?;
+        let compressed = fixture.read(&format!("{prefix}/PACKAGES.gz")).await?;
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(compressed.as_slice()).read_to_string(&mut decoded)?;
+        assert_eq!(text, decoded, "{prefix}");
+        let packages = Packages::parse(&text);
+        assert!(packages.validate().is_empty(), "{prefix}");
+        let mut actual: Vec<_> = packages
+            .records()
+            .map(|record| record.file().unwrap().as_str().to_owned())
+            .collect();
+        let mut expected = expected.clone();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{prefix}");
+    }
+    Ok(())
+}
+
+async fn check_replacement(fixture: &Fixture, cli: &ContainerAsync<GenericImage>) -> TestResult {
+    let (file, digest, key, description_key) = SOURCES[1];
+    let path = format!("/fixtures/{file}");
+    let description = fixture.read(description_key).await?;
+    // Force must replace the bytes and sidecar, not just report success.
+    fixture
+        .storage
+        .write(key, b"old archive".to_vec(), "application/gzip")
+        .await?;
+    fixture
+        .storage
+        .write(description_key, b"old description".to_vec(), "text/plain")
+        .await?;
+    let before = fixture.snapshot().await?;
+    let error = run(cli, &["upload", &path], false).await?;
+    assert!(error.contains("--force"), "{error}");
+    assert_eq!(before, fixture.snapshot().await?);
+    run(cli, &["upload", &path, "--force"], true).await?;
+    assert_eq!(fixture.read(key).await?, fixture_bytes(file, digest)?);
+    assert_eq!(fixture.read(description_key).await?, description);
+    let after = fixture.snapshot().await?;
+    for (object, etag) in &before {
+        if object == key || object == description_key || object.starts_with("indexes/source/") {
+            assert_ne!(
+                after.get(object),
+                Some(etag),
+                "{object} was not republished"
+            );
+        } else {
+            assert_eq!(after.get(object), Some(etag), "{object} should not change");
+        }
+    }
+    assert!(lock::owner(&fixture.storage).await?.is_none());
+    Ok(())
+}
