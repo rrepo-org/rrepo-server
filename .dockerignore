@@ -1,0 +1,20 @@
+# Send only build inputs, excluding credentials, Git, tests, fixtures and target/.
+**
+!Dockerfile
+!server/
+!server/Cargo.toml
+!server/Cargo.lock
+!server/crates/
+!server/crates/*/
+!server/crates/*/Cargo.toml
+!server/crates/*/src/
+!server/crates/*/src/**
+!server/crates/r-archive/LICENSE
+
+# Explicit final exclusions also apply beneath the re-included directories.
+**/target
+**/tests
+**/fixtures
+**/.git
+**/.aws
+**/.env*

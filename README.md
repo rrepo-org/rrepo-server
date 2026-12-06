@@ -268,11 +268,79 @@ are an implementation draft. Only formatting and a compile check have been run
 for this increment; tests are deferred until code review. Earlier suite results
 do not verify these new behaviors.
 
-HTTP upload/delete APIs, latest-only indexes, Entra HTTP authentication, Docker
-publishing, and Terraform modules remain future work. Docker's next scoped
-increment is a multi-stage build with Bake targets for a minimal runtime image
-and an Ubuntu-based CI image containing this binary. CI users install their own
-tools; no release toolchain is preselected.
+HTTP upload/delete APIs, latest-only indexes, Entra HTTP authentication, automated
+image publishing, and Terraform modules remain future work.
+
+## Docker images
+
+One multistage `Dockerfile` builds the release binary once for both Bake targets:
+
+| Target | Local tag | Purpose |
+| --- | --- | --- |
+| `runtime` | `rrepo-server:dev` | Non-root, shell-free distroless image; binary entrypoint starts the server when given no subcommand |
+| `ci` | `rrepo-server:dev-ci` | Ubuntu 24.04 with the same binary on PATH, certificates, and runtime libraries; defaults to Bash with no entrypoint |
+
+The CI image retains Ubuntu's default root user so jobs can install their own
+tools. It does not preinstall R, Git, GitHub CLI, or a release toolchain. Invoke
+`rrepo-server` explicitly in CI job commands. The runtime image runs as UID/GID
+65532 and needs read access to any mounted archives or credential files.
+
+Build and load both images for the current builder platform:
+
+```sh
+docker buildx bake --load
+# Or build just one:
+docker buildx bake runtime --load
+# Change local tags:
+IMAGE=rrepo-server TAG=preview docker buildx bake --load
+```
+
+Bake does not push images by default. The shared build stage uses BuildKit cache
+mounts for Cargo downloads and compilation; test archives and host credentials
+are excluded from the build context. Builds use the lockfile. Rust's version and
+parallelism can be overridden with Bake, for example
+`--set '*.args.CARGO_BUILD_JOBS=4'`. Additional target platforms can be selected
+with `--set '*.platforms=linux/amd64,linux/arm64'` on a builder supporting them;
+compilation runs inside each target platform, without a separate cross toolchain.
+
+Both images default the server listener to `0.0.0.0:8080`. Storage configuration
+is still explicit. For an Azure deployment with managed identity:
+
+```sh
+docker run --rm -p 8080:8080 \
+  -e RREPO_STORAGE=azure \
+  -e RREPO_BUCKET=packages \
+  -e RREPO_AZURE_STORAGE_ACCOUNT=yourstorageaccount \
+  rrepo-server:dev
+```
+
+The container must have access to its host/platform's managed identity endpoint;
+the image itself does not supply an identity. For S3, use the normal AWS SDK
+credential chain and provide its region and credentials through the runtime
+environment or mounted configuration. Do not put credentials in the image.
+
+Use the same runtime image for maintenance or uploads. This example assumes
+`storage.env` contains the storage settings and any SDK environment configuration:
+
+```sh
+docker run --rm --env-file storage.env \
+  --mount "type=bind,source=$PWD/packages,target=/packages,readonly" \
+  rrepo-server:dev upload /packages/package_1.0.tar.gz
+
+docker run --rm --env-file storage.env rrepo-server:dev delete package 1.0
+
+# Interactive path form; completion sees paths inside the container:
+docker run --rm -it --env-file storage.env \
+  --mount "type=bind,source=$PWD/packages,target=/packages,readonly" \
+  rrepo-server:dev upload
+
+# The CI image runs arbitrary job commands:
+docker run --rm rrepo-server:dev-ci bash -lc 'rrepo-server --help'
+```
+
+On Windows with Docker Desktop, use Linux containers and bind a Windows directory
+to `/packages`; arguments to the binary still use container paths. In PowerShell,
+for example, use `--mount "type=bind,source=C:\packages,target=/packages,readonly"`.
 
 The workspace uses [cargo-nextest](https://nexte.st/) for unit and integration
 tests. Install it once with `cargo install cargo-nextest --locked` if needed.
