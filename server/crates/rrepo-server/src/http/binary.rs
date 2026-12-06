@@ -1,14 +1,29 @@
 use axum::{
+    Router,
     extract::{Path, State},
     http::Method,
     response::Response,
+    routing::get,
 };
 use azure_storage_blobs::prelude::ContainerClient;
 
 use super::download::{self, ReadError};
 use crate::repository::{BinaryKind, Target};
 
-pub(super) async fn windows(
+pub(super) fn routes() -> Router<ContainerClient> {
+    Router::new()
+        .route("/bin/windows/contrib/{r_series}/{archive}", get(windows))
+        .route(
+            "/bin/macosx/{platform}/contrib/{r_series}/{archive}",
+            get(macos),
+        )
+        .route(
+            "/bin/linux/{platform}/contrib/{r_series}/{archive}",
+            get(linux),
+        )
+}
+
+async fn windows(
     State(container): State<ContainerClient>,
     Path((series, filename)): Path<(String, String)>,
     method: Method,
@@ -17,7 +32,7 @@ pub(super) async fn windows(
     archive(&container, target, &filename, method).await
 }
 
-pub(super) async fn macos(
+async fn macos(
     State(container): State<ContainerClient>,
     Path((platform, series, filename)): Path<(String, String, String)>,
     method: Method,
@@ -27,7 +42,7 @@ pub(super) async fn macos(
     archive(&container, target, &filename, method).await
 }
 
-pub(super) async fn linux(
+async fn linux(
     State(container): State<ContainerClient>,
     Path((platform, series, filename)): Path<(String, String, String)>,
     method: Method,
@@ -44,5 +59,5 @@ async fn archive(
     method: Method,
 ) -> Result<Response, ReadError> {
     let key = target.archive_key(filename).ok_or(ReadError::NotFound)?;
-    download::serve(container, &key, method).await
+    download::response(container, &key, method).await
 }

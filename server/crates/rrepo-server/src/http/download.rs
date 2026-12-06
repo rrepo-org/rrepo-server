@@ -37,7 +37,7 @@ impl IntoResponse for ReadError {
     }
 }
 
-pub(super) async fn serve(
+pub(super) async fn response(
     container: &ContainerClient,
     key: &str,
     method: Method,
