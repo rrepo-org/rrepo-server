@@ -1,0 +1,168 @@
+//! Local package inspection and batch uploads.
+
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use super::{
+    Error, invalid,
+    layout::Artifact,
+    lock::WriteLock,
+    metadata,
+    rebuild::{self, MAX_ARCHIVE},
+};
+use crate::storage::Storage;
+
+/// Fallback target information for metadata that cannot identify a repository.
+#[derive(Clone, Default)]
+pub struct Hints {
+    pub kind: Option<String>,
+    pub platform: Option<String>,
+    pub r_series: Option<String>,
+}
+
+/// One inspected local archive. Archive bytes are read individually during upload.
+pub struct Upload {
+    path: PathBuf,
+    artifact: Artifact,
+}
+
+/// Inspects a local archive and resolves its destination without touching storage.
+///
+/// # Errors
+/// Reports malformed archives, invalid metadata, and missing target hints.
+pub fn prepare(path: PathBuf, hints: &Hints) -> Result<Upload, Error> {
+    let (_, description) = read_archive(&path)?;
+    let record = metadata::parse(&description, &path.display().to_string())?;
+    let target = metadata::infer(&path, &record, hints)?;
+    let artifact = Artifact::from_filename(target, filename(&path)?)?;
+    metadata::validate_artifact(&artifact, &record)?;
+    Ok(Upload { path, artifact })
+}
+
+fn filename(path: &Path) -> Result<&str, Error> {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| {
+            invalid(
+                &path.display().to_string(),
+                "archive filename must be UTF-8",
+            )
+        })
+}
+
+fn read_archive(path: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ARCHIVE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ARCHIVE {
+        return Err(invalid(
+            &path.display().to_string(),
+            "archive size limit exceeded",
+        ));
+    }
+    let name = filename(path)?;
+    let package = name
+        .split_once('_')
+        .map(|(package, _)| package)
+        .ok_or_else(|| {
+            invalid(
+                name,
+                "expected an R package archive, not an outer release bundle",
+            )
+        })?;
+    let matches_format = if name.ends_with(".zip") {
+        bytes.starts_with(b"PK\x03\x04")
+    } else {
+        (name.ends_with(".tar.gz") || name.ends_with(".tgz")) && bytes.starts_with(b"\x1f\x8b")
+    };
+    if !matches_format {
+        return Err(invalid(name, "archive format disagrees with filename"));
+    }
+    let description =
+        r_archive::package_description(&bytes, package).map_err(|error| invalid(name, error))?;
+    Ok((bytes, description))
+}
+
+/// Uploads a mixed batch under one writer lock and refreshes only affected indexes.
+///
+/// # Errors
+/// Existing destinations require `force`. A failure after publication begins
+/// retains the lock and reports that the operation may be partially applied.
+pub async fn upload(storage: &Storage, inputs: &[Upload], force: bool) -> Result<usize, Error> {
+    let mut keys = BTreeSet::new();
+    for input in inputs {
+        let key = input.artifact.archive_key();
+        if !keys.insert(key.clone()) {
+            return Err(invalid(&key, "duplicate destination in upload batch"));
+        }
+    }
+    let lock = WriteLock::acquire(storage).await?;
+    if let Err(error) = check_destinations(storage, &keys, force).await {
+        lock.release(storage).await?;
+        return Err(error);
+    }
+    let result = upload_locked(storage, inputs).await;
+    match result {
+        Ok(count) => {
+            lock.release(storage).await?;
+            Ok(count)
+        }
+        Err(error) => Err(Error::Incomplete(Box::new(error))),
+    }
+}
+
+async fn check_destinations(
+    storage: &Storage,
+    keys: &BTreeSet<String>,
+    force: bool,
+) -> Result<(), Error> {
+    if force {
+        return Ok(());
+    }
+    for key in keys {
+        match storage.properties(key).await {
+            Ok(_) => return Err(Error::Exists(key.clone())),
+            Err(error) if error.is_not_found() => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+async fn upload_locked(storage: &Storage, inputs: &[Upload]) -> Result<usize, Error> {
+    let mut targets = BTreeSet::new();
+    for input in inputs {
+        let path = input.path.clone();
+        let (archive, description) =
+            tokio::task::spawn_blocking(move || read_archive(&path)).await??;
+        // Recheck identity in case a local file changed since interactive preparation.
+        let key = input.artifact.archive_key();
+        let record = metadata::parse(&description, &key)?;
+        metadata::validate_artifact(&input.artifact, &record)?;
+        let content_type = if key.ends_with(".zip") {
+            "application/zip"
+        } else {
+            "application/gzip"
+        };
+        storage
+            .write(&key, archive, content_type)
+            .await
+            .map_err(Error::Publish)?;
+        storage
+            .write(
+                &input.artifact.description_key(),
+                description,
+                "text/plain; charset=utf-8",
+            )
+            .await
+            .map_err(Error::Publish)?;
+        targets.insert(input.artifact.target.clone());
+        tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
+    }
+    rebuild::refresh(storage, &targets, false).await?;
+    Ok(inputs.len())
+}

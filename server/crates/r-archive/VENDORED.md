@@ -24,6 +24,8 @@ Local changes:
 - Add `src/archive/description.rs`, a local bounded in-memory source DESCRIPTION
   reader that reuses the vendored tar link-size adapter. No upstream extraction
   logic was changed for this API.
+- Extend that reader with `package_description` for gzip tar and ZIP binaries.
+  ZIP metadata reads are bounded and do not extract package contents to disk.
 
 The original file-based extraction behavior and tar link-size compatibility are
 preserved. Only the expected package name is checked by the archive layer; the

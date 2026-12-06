@@ -1,47 +1,14 @@
 use std::io::Write;
 
 use flate2::{Compression, write::GzEncoder};
-use r_metadata::Version;
+use r_description::Description;
 use r_packages::{PackageRecord, Packages};
 
-use super::{RebuildError, invalid, layout::SourceArtifact};
+use super::{Error, invalid, layout::Artifact, metadata};
 
-pub(super) fn record(
-    artifact: &SourceArtifact,
-    bytes: &[u8],
-) -> Result<PackageRecord, RebuildError> {
+pub(super) fn record(artifact: &Artifact, record: &Description) -> Result<PackageRecord, Error> {
     let key = artifact.archive_key();
-    let packages = Packages::parse_utf8(bytes).map_err(|e| invalid(&key, e))?;
-    if packages.len() != 1 {
-        return Err(invalid(&key, "DESCRIPTION must contain exactly one record"));
-    }
-    if let Some(finding) = packages.validate().first() {
-        return Err(invalid(&key, finding));
-    }
-    let record = packages
-        .record(0)
-        .ok_or_else(|| invalid(&key, "DESCRIPTION is empty"))?;
-    let version = record
-        .version()
-        .ok_or_else(|| invalid(&key, "Version is missing"))?
-        .as_str()
-        .parse::<Version>()
-        .map_err(|e| invalid(&key, e))?;
-    if record
-        .package()
-        .as_ref()
-        .map(r_description::ValueText::as_str)
-        != Some(artifact.package())
-        || &version != artifact.version()
-    {
-        return Err(invalid(
-            &key,
-            "DESCRIPTION identity disagrees with archive path",
-        ));
-    }
-    if record.built().is_some() {
-        return Err(invalid(&key, "binary package found in source repository"));
-    }
+    metadata::validate_artifact(artifact, record)?;
     let mut builder = PackageRecord::builder(artifact.package(), artifact.version().as_str())
         .map_err(|e| invalid(&key, e))?;
     for field in [
@@ -56,10 +23,11 @@ pub(super) fn record(
         "OS_type",
         "Archs",
         "NeedsCompilation",
+        "Built",
     ] {
         if let Some(value) = record.field(field) {
             builder = builder
-                .field(field, value.as_str())
+                .field(field, value.value().as_str())
                 .map_err(|e| invalid(&key, e))?;
         }
     }

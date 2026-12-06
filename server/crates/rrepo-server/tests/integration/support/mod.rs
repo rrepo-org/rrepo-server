@@ -120,7 +120,7 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         if !success {
-            assert!(String::from_utf8_lossy(&output.stdout).contains("rebuild --full"));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("rebuild --full"));
         }
         Ok(())
     }

@@ -62,6 +62,21 @@ impl Error {
 }
 
 impl Storage {
+    /// Deletes an object; an already absent object is a successful no-op.
+    ///
+    /// # Errors
+    /// Returns storage errors other than a missing object.
+    pub async fn delete(&self, key: &str) -> Result<(), Error> {
+        let result = match self {
+            Self::Azure(client) => azure::delete(client, key).await,
+            Self::S3 { client, bucket } => s3::delete(client, bucket, key).await,
+        };
+        match result {
+            Err(error) if error.is_not_found() => Ok(()),
+            result => result,
+        }
+    }
+
     /// Creates an object only if no object exists at the key, returning its `ETag`.
     ///
     /// # Errors

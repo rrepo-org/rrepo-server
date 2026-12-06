@@ -5,7 +5,7 @@ Local prototype of a bucket-backed R package repository.
 The Rust workspace lives in `server/`. It currently contains:
 
 - `r-archive`: archive handling vendored from rrepo-org/r-package-installer.
-- `rrepo-server`: an Axum server for source and binary repositories, with explicit source-index rebuilding.
+- `rrepo-server`: an Axum server for source and binary repositories, with explicit index rebuilding and local batch upload/delete commands.
 
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
 owns startup and command dispatch. `http/archive.rs` declares source and binary
@@ -13,7 +13,9 @@ archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
 and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
 and `s3.rs`. Within `repository/`, `rebuild.rs` coordinates rebuilds and `lock.rs`
-handles writer coordination. Object-key rules live in `layout.rs`, with metadata
+handles writer coordination. `repository/upload.rs` and `repository/delete.rs`
+implement mutations; the top-level `upload.rs` and `delete.rs` collect CLI input.
+`metadata.rs` interprets binary target metadata. Object-key rules live in `layout.rs`, with metadata
 validation and index assembly in `index.rs`. `lib.rs` declares modules and exports
 the public API.
 
@@ -127,15 +129,15 @@ With the compiled binary on your PATH and storage environment variables set:
 
 ```sh
 rrepo-server                 # Start the read-only server.
-rrepo-server rebuild         # Rebuild indexes from saved descriptions.
+rrepo-server rebuild         # Rebuild source and binary indexes from saved descriptions.
 rrepo-server rebuild --full  # Re-extract descriptions and rebuild indexes.
-rrepo-server lock            # Show the current rebuild lock owner.
+rrepo-server lock            # Show the current writer lock owner.
 rrepo-server unlock          # Clear the current lock after stopping its writer.
 ```
 
 When using flags instead of environment variables, place storage flags before
 the subcommand. Rebuilding requires storage write and lock-delete access; the HTTP server only
-reads. Directly seeded source archives need a full rebuild before appearing in indexes.
+reads. Directly seeded archives need a full rebuild before appearing in indexes.
 Ordinary rebuilding fails if a description is missing or invalid. Orphaned
 sidecars are ignored; an empty repository produces empty indexes.
 
@@ -151,7 +153,7 @@ at a time (up to 256 MiB compressed), reads up to 512 MiB of expanded tar data,
 and limits each DESCRIPTION to 1 MiB. Gzip checksums are verified. No package code
 is executed and no archive files are extracted to disk.
 
-Both rebuild modes acquire a cooperative writer lock at `.rrepo/write-lock`
+Rebuild, upload, and delete acquire a cooperative writer lock at `.rrepo/write-lock`
 before scanning. Acquisition atomically creates the object only if absent,
 storing a unique UUID for that invocation. Contention waits indefinitely with
 full jitter and exponential backoff (initial ceiling 100 ms, capped at 5 seconds);
@@ -166,16 +168,79 @@ and rerun rebuilding. No writer ID argument is required. Unlock removes the
 inspected lock conditionally so it cannot delete a replacement created in the
 meantime. Running it with no lock is harmless.
 
-HTTP reads never acquire or inspect the writer lock. The lock coordinates
-rebuilds only; pause external archive mutations while rebuilding. Each
+HTTP reads never acquire or inspect the writer lock. Pause external mutations
+while running writer commands. Each
 DESCRIPTION or index is a separate publication, with no multi-object transaction.
 The two index formats can temporarily disagree, and interrupted publication
 requires another rebuild after manual lock recovery.
 
-Rebuild commands currently operate on source packages only. Binary routes serve
-existing archives and indexes; their indexes must be seeded separately. Binary
-index generation, upload/delete APIs, latest-only indexes, Entra authentication,
-Docker publishing, and Terraform modules remain future work.
+Upload source and binary packages together (storage configuration uses the same
+flags/environment as the server):
+
+```sh
+rrepo-server upload package_1.0.tar.gz package_1.0.zip
+rrepo-server upload release/azidentity_*.tar.gz binaries/*/* --platform ubuntu-24.04-x86_64
+rrepo-server upload package_1.0.tar.gz --force
+rrepo-server upload
+
+rrepo-server delete src/contrib/package_1.0.tar.gz
+rrepo-server delete bin/windows/contrib/4.5/package_1.0.zip
+rrepo-server delete
+```
+
+Upload takes actual package archives, not outer ZIP bundles containing them.
+Keep separate CI artifact directories so equal filenames for different targets
+are not overwritten before upload. Shell wildcards are expanded by the caller;
+the command accepts a list of files, not a recursive directory scan.
+
+Each input is inspected before acquiring the writer lock. DESCRIPTION supplies
+package/version and, when present, the Built R series and platform triplet.
+Windows ZIP and macOS TGZ formats also identify their target families. Known
+Darwin 20/23 triplets map to the existing Big Sur/Sonoma repository labels;
+other macOS labels need a hint. Linux distribution cannot be inferred from its
+triplet: pass `--platform`, or preserve a `linux-<platform>` parent directory.
+There is no GitHub-specific artifact-directory parser.
+
+`--kind source|windows|macos|linux`, `--platform`, and `--r-series` provide missing
+target information. Platform and R-series options are fallbacks; metadata already
+present is used for each file independently, allowing mixed batches. Fully
+specified commands do not prompt. With no upload files, Cliclack offers a path
+prompt with filesystem completion and an explicit replacement choice. Missing
+metadata prompts only when stdin and stderr are terminals. Noninteractive
+commands report missing information through miette instead of waiting for input.
+For Docker, mount local archives and use container paths; interactive forms also
+require `docker run -it`.
+
+An existing destination fails with a miette diagnostic unless `--force` was
+supplied or replacement was explicitly enabled in the form. Duplicate destinations
+within one batch are rejected. Only one archive is buffered at a time; upload
+re-reads each local file after preparation and validates its identity again.
+It writes the archive and DESCRIPTION, then regenerates each affected target's
+PACKAGES and PACKAGES.gz once from saved sidecars. Other archives are not
+re-extracted, and other targets' indexes are not rewritten.
+
+Delete takes exact repository archive paths, or offers a searchable selection
+when invoked without paths in a terminal. It removes only the chosen archive
+and its DESCRIPTION, then refreshes affected target indexes, including empty
+indexes after deleting the last package. Missing artifacts are successful no-ops.
+No other versions or source/binary counterparts are implicitly deleted.
+
+These are direct storage CLI operations; HTTP remains read-only. Batch writes
+are not transactional. A failure once publication begins retains the lock and
+reports that changes may be partial. Stop the writer, clear the lock, and use
+`rebuild --full` to recover derived data before retrying. Rebuild now covers source
+and binary targets, and treats their stored target paths as authoritative.
+
+**Review status:** upload/delete, interactive prompts, and binary index generation
+are an implementation draft. Only formatting and a compile check have been run
+for this increment; tests are deferred until code review. Earlier suite results
+do not verify these new behaviors.
+
+HTTP upload/delete APIs, latest-only indexes, Entra HTTP authentication, Docker
+publishing, and Terraform modules remain future work. Docker's next scoped
+increment is a multi-stage build with Bake targets for a minimal runtime image
+and an Ubuntu-based CI image containing this binary. CI users install their own
+tools; no release toolchain is preselected.
 
 The workspace uses [cargo-nextest](https://nexte.st/) for unit and integration
 tests. Install it once with `cargo install cargo-nextest --locked` if needed.

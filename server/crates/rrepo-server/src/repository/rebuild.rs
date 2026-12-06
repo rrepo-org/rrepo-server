@@ -1,155 +1,140 @@
-//! Source repository reconstruction from authoritative archive objects.
+//! Index reconstruction from authoritative archive objects and saved descriptions.
 
-use crate::storage::Storage;
+use std::collections::BTreeSet;
 
 use super::{
-    index,
-    layout::{IndexFormat, SourceArtifact, Target},
+    Error, index, invalid,
+    layout::{Artifact, IndexFormat, Target},
     lock::WriteLock,
+    metadata,
 };
-use crate::storage;
+use crate::storage::{self, Storage};
 
-const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 const MAX_DESCRIPTION: u64 = 1024 * 1024;
 
-/// Repository reconstruction failure. Existing indexes are retained on validation failure.
-#[derive(Debug, thiserror::Error)]
-pub enum RebuildError {
-    /// Storage transport or service failure.
-    #[error(transparent)]
-    Storage(#[from] storage::Error),
-    /// A publication request failed; its outcome may be uncertain.
-    #[error("publication failed; writer lock retained for manual recovery: {0}")]
-    Publish(#[source] storage::Error),
-    /// A required sidecar is absent.
-    #[error("{0} is missing; run rebuild --full")]
-    MissingDescription(String),
-    /// An artifact or description is inconsistent or invalid.
-    #[error("{key}: {reason}")]
-    Invalid { key: String, reason: String },
-    /// Compression failed.
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    /// Archive processing task failed.
-    #[error(transparent)]
-    Task(#[from] tokio::task::JoinError),
+pub(super) fn is_archive(key: &str) -> bool {
+    key.ends_with(".tar.gz") || key.ends_with(".tgz") || key.ends_with(".zip")
 }
 
-impl From<storage::ReadError> for RebuildError {
-    fn from(error: storage::ReadError) -> Self {
-        match error {
-            storage::ReadError::Storage(source) => Self::Storage(source),
-            storage::ReadError::TooLarge { key } => invalid(&key, "object size limit exceeded"),
-        }
-    }
-}
-
-pub(super) fn invalid(key: &str, reason: impl std::fmt::Display) -> RebuildError {
-    RebuildError::Invalid {
-        key: key.into(),
-        reason: reason.to_string(),
-    }
-}
-
-async fn inventory(container: &Storage) -> Result<Vec<SourceArtifact>, RebuildError> {
-    let mut keys = container.list_keys("packages/source/").await?;
+pub(super) async fn inventory(storage: &Storage, target: &Target) -> Result<Vec<Artifact>, Error> {
+    let mut keys = storage
+        .list_keys(&format!("packages/{}/", target.directory()))
+        .await?;
     keys.sort_unstable();
     keys.dedup();
     keys.iter()
-        .filter(|key| key.ends_with(".tar.gz"))
-        .map(|key| SourceArtifact::parse(key))
+        .filter(|key| is_archive(key))
+        .map(|key| Artifact::parse(key))
         .collect()
 }
 
-fn is_missing(error: &RebuildError) -> bool {
-    matches!(error, RebuildError::Storage(source) if source.is_not_found())
+async fn targets(storage: &Storage) -> Result<BTreeSet<Target>, Error> {
+    let mut targets = BTreeSet::from([Target::Source]);
+    for key in storage.list_keys("packages/").await? {
+        if is_archive(&key) {
+            targets.insert(Artifact::parse(&key)?.target);
+        }
+    }
+    // Include empty repositories whose last archive was removed out of band.
+    for key in storage.list_keys("indexes/").await? {
+        if let Some(directory) = key.strip_prefix("indexes/").and_then(|key| {
+            key.strip_suffix("/PACKAGES")
+                .or_else(|| key.strip_suffix("/PACKAGES.gz"))
+        }) {
+            if let Some(target) = Target::parse_directory(directory) {
+                targets.insert(target);
+            }
+        }
+    }
+    Ok(targets)
 }
 
-/// Rebuilds the source index, optionally recreating descriptions from every archive.
-///
-/// Acquires the writer lock before scanning. Reads do not acquire locks.
-/// Full rebuilding validates and publishes each changed description individually.
-/// Indexes are written after all descriptions validate. Orphaned sidecars are ignored.
-/// Cancellation or publication failure retains the lock for manual recovery.
+/// Rebuilds all source and binary indexes, optionally re-extracting descriptions.
+/// Each repaired description is validated and published before moving to the next archive.
 ///
 /// # Errors
-/// Reports missing descriptions, invalid archives/metadata, and storage failures.
-pub async fn rebuild(container: &Storage, full: bool) -> Result<usize, RebuildError> {
-    let lock = WriteLock::acquire(container).await?;
-    let result = rebuild_locked(container, full).await;
-    if !matches!(&result, Err(RebuildError::Publish(_))) {
-        lock.release(container).await?;
+/// Reports metadata and storage failures. Failed writes or cancellation retain the writer lock.
+pub async fn rebuild(storage: &Storage, full: bool) -> Result<usize, Error> {
+    let lock = WriteLock::acquire(storage).await?;
+    let result = async { refresh(storage, &targets(storage).await?, full).await }.await;
+    if !matches!(&result, Err(Error::Publish(_))) {
+        lock.release(storage).await?;
     }
     result
 }
 
-async fn rebuild_locked(container: &Storage, full: bool) -> Result<usize, RebuildError> {
-    let artifacts = inventory(container).await?;
-    let mut records = Vec::new();
-    for artifact in &artifacts {
-        let key = artifact.description_key();
-        let mut changed = false;
-        let bytes = if full {
-            let archive_key = artifact.archive_key();
-            let archive = container.read_bounded(&archive_key, MAX_ARCHIVE).await?;
-            let package = artifact.package().to_owned();
-            let bytes = tokio::task::spawn_blocking(move || {
-                r_archive::source_description(&archive, &package)
-            })
-            .await?
-            .map_err(|e| invalid(&archive_key, e))?;
-            let saved = container
-                .read_bounded(&key, MAX_DESCRIPTION)
-                .await
-                .map_err(RebuildError::from);
-            match saved {
-                Ok(saved) if saved == bytes => {}
-                Ok(_) => changed = true,
-                Err(error)
-                    if is_missing(&error) || matches!(error, RebuildError::Invalid { .. }) =>
-                {
-                    changed = true;
+/// Caller already owns the repository writer lock.
+pub(super) async fn refresh(
+    storage: &Storage,
+    targets: &BTreeSet<Target>,
+    full: bool,
+) -> Result<usize, Error> {
+    let mut count = 0;
+    for target in targets {
+        let artifacts = inventory(storage, target).await?;
+        let mut records = Vec::new();
+        for artifact in &artifacts {
+            let key = artifact.description_key();
+            let bytes = description(storage, artifact, full).await?;
+            let record = metadata::parse(&bytes, &key)?;
+            records.push(index::record(artifact, &record)?);
+            if full {
+                let unchanged = match storage.read_bounded(&key, MAX_DESCRIPTION).await {
+                    Ok(saved) => saved == bytes,
+                    Err(storage::ReadError::Storage(error)) if error.is_not_found() => false,
+                    Err(storage::ReadError::TooLarge { .. }) => false,
+                    Err(error) => return Err(error.into()),
+                };
+                if !unchanged {
+                    storage
+                        .write(&key, bytes, "text/plain; charset=utf-8")
+                        .await
+                        .map_err(Error::Publish)?;
                 }
-                Err(error) => return Err(error),
             }
-            bytes
-        } else {
-            container
-                .read_bounded(&key, MAX_DESCRIPTION)
-                .await
-                .map_err(RebuildError::from)
-                .map_err(|error| {
-                    if is_missing(&error) {
-                        RebuildError::MissingDescription(key.clone())
-                    } else {
-                        error
-                    }
-                })?
-        };
-        records.push(index::record(artifact, &bytes)?);
-        if changed {
-            container
-                .write(&key, bytes, "text/plain; charset=utf-8")
-                .await
-                .map_err(RebuildError::Publish)?;
         }
+        let (text, compressed) = index::render(records)?;
+        storage
+            .write(
+                &target.index_key(IndexFormat::Gzip),
+                compressed,
+                "application/gzip",
+            )
+            .await
+            .map_err(Error::Publish)?;
+        storage
+            .write(
+                &target.index_key(IndexFormat::Plain),
+                text.into_bytes(),
+                "text/plain; charset=utf-8",
+            )
+            .await
+            .map_err(Error::Publish)?;
+        count += artifacts.len();
     }
-    let (text, compressed) = index::render(records)?;
-    container
-        .write(
-            &Target::Source.index_key(IndexFormat::Gzip),
-            compressed,
-            "application/gzip",
-        )
+    Ok(count)
+}
+
+async fn description(storage: &Storage, artifact: &Artifact, full: bool) -> Result<Vec<u8>, Error> {
+    if full {
+        let key = artifact.archive_key();
+        let archive = storage.read_bounded(&key, MAX_ARCHIVE).await?;
+        let package = artifact.package().to_owned();
+        return tokio::task::spawn_blocking(move || {
+            r_archive::package_description(&archive, &package)
+        })
+        .await?
+        .map_err(|error| invalid(&key, error));
+    }
+    let key = artifact.description_key();
+    storage
+        .read_bounded(&key, MAX_DESCRIPTION)
         .await
-        .map_err(RebuildError::Publish)?;
-    container
-        .write(
-            &Target::Source.index_key(IndexFormat::Plain),
-            text.into_bytes(),
-            "text/plain; charset=utf-8",
-        )
-        .await
-        .map_err(RebuildError::Publish)?;
-    Ok(artifacts.len())
+        .map_err(|error| match error {
+            storage::ReadError::Storage(error) if error.is_not_found() => {
+                Error::MissingDescription(key)
+            }
+            error => error.into(),
+        })
 }

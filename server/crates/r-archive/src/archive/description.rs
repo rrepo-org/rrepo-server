@@ -20,6 +20,61 @@ pub fn source_description(bytes: &[u8], package: &str) -> Result<Vec<u8>> {
     extract(bytes, package).map_err(|error| Error::InvalidArchive(error.to_string()))
 }
 
+/// Reads DESCRIPTION from a gzip tar or ZIP package without extracting files to disk.
+///
+/// Uses the same tar limits as [`source_description`]. ZIP descriptions are limited
+/// to 1 MiB, with at most 100,000 entries and 512 MiB of declared expanded data.
+///
+/// # Errors
+/// Rejects unsupported formats, missing or duplicate descriptions, non-regular
+/// descriptions, invalid checksums when reading DESCRIPTION, and exceeded limits.
+pub fn package_description(bytes: &[u8], package: &str) -> Result<Vec<u8>> {
+    if bytes.starts_with(b"\x1f\x8b") {
+        return source_description(bytes, package);
+    }
+    extract_zip(bytes, package).map_err(|error| Error::InvalidArchive(error.to_string()))
+}
+
+fn extract_zip(bytes: &[u8], package: &str) -> io::Result<Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(io::Cursor::new(bytes))?;
+    if archive.len() > 100_000 {
+        return Err(io::Error::other("archive entry limit exceeded"));
+    }
+    let mut description = None;
+    let mut expanded = 0_u64;
+    let path = format!("{package}/DESCRIPTION");
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        expanded = expanded.saturating_add(entry.size());
+        if expanded > MAX_EXPANDED {
+            return Err(io::Error::other("archive expansion limit exceeded"));
+        }
+        if entry.name() != path {
+            continue;
+        }
+        if description.is_some()
+            || !entry.is_file()
+            || entry
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170_000 == 0o120_000)
+        {
+            return Err(io::Error::other("DESCRIPTION must be one regular file"));
+        }
+        if entry.size() > MAX_DESCRIPTION {
+            return Err(io::Error::other("DESCRIPTION size limit exceeded"));
+        }
+        let mut bytes = Vec::new();
+        (&mut entry)
+            .take(MAX_DESCRIPTION + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_DESCRIPTION {
+            return Err(io::Error::other("DESCRIPTION size limit exceeded"));
+        }
+        description = Some(bytes);
+    }
+    description.ok_or_else(|| io::Error::other("package DESCRIPTION is missing"))
+}
+
 fn extract(bytes: &[u8], package: &str) -> io::Result<Vec<u8>> {
     let mut input = LinkSizeFix::new(MultiGzDecoder::new(bytes)).take(MAX_EXPANDED + 1);
     let mut description = None;

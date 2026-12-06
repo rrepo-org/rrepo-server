@@ -3,7 +3,7 @@ use std::fmt;
 use r_metadata::Version;
 use r_packages::PackageRecord;
 
-use super::{RebuildError, invalid};
+use super::{Error, invalid};
 
 #[derive(Clone, Copy)]
 pub(crate) enum IndexFormat {
@@ -11,6 +11,7 @@ pub(crate) enum IndexFormat {
     Gzip,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Target {
     Source,
     Windows {
@@ -26,7 +27,7 @@ pub(crate) enum Target {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct RSeries {
     major: u32,
     minor: u32,
@@ -49,7 +50,7 @@ impl fmt::Display for RSeries {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Platform(String);
 
 impl Platform {
@@ -65,12 +66,58 @@ impl fmt::Display for Platform {
 }
 
 impl Target {
-    fn directory(&self) -> String {
+    pub(super) fn directory(&self) -> String {
         match self {
             Self::Source => "source".into(),
             Self::Windows { r_series } => format!("binary/windows-x86_64/{r_series}"),
             Self::Macos { platform, r_series } => format!("binary/macos-{platform}/{r_series}"),
             Self::Linux { platform, r_series } => format!("binary/linux-{platform}/{r_series}"),
+        }
+    }
+
+    pub(super) fn parse_directory(directory: &str) -> Option<Self> {
+        if directory == "source" {
+            return Some(Self::Source);
+        }
+        let parts: Vec<_> = directory.split('/').collect();
+        let ["binary", platform, series] = parts.as_slice() else {
+            return None;
+        };
+        let r_series = RSeries::parse(series)?;
+        if *platform == "windows-x86_64" {
+            Some(Self::Windows { r_series })
+        } else if let Some(platform) = platform.strip_prefix("macos-") {
+            Some(Self::Macos {
+                platform: Platform::parse(platform)?,
+                r_series,
+            })
+        } else {
+            Some(Self::Linux {
+                platform: Platform::parse(platform.strip_prefix("linux-")?)?,
+                r_series,
+            })
+        }
+    }
+
+    pub(super) fn contrib(&self) -> String {
+        match self {
+            Self::Source => "src/contrib".into(),
+            Self::Windows { r_series } => format!("bin/windows/contrib/{r_series}"),
+            Self::Macos { platform, r_series } => {
+                format!("bin/macosx/{platform}/contrib/{r_series}")
+            }
+            Self::Linux { platform, r_series } => {
+                format!("bin/linux/{platform}/contrib/{r_series}")
+            }
+        }
+    }
+
+    pub(super) fn series(&self) -> Option<&RSeries> {
+        match self {
+            Self::Source => None,
+            Self::Windows { r_series }
+            | Self::Macos { r_series, .. }
+            | Self::Linux { r_series, .. } => Some(r_series),
         }
     }
 
@@ -116,32 +163,111 @@ fn valid_platform(platform: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-#[derive(Debug)]
-pub(super) struct SourceArtifact {
+#[derive(Debug, Clone)]
+pub(super) struct Artifact {
+    pub(super) target: Target,
     package: String,
     version: Version,
+    r_triplet: Option<String>,
 }
 
-impl SourceArtifact {
-    pub(super) fn parse(key: &str) -> Result<Self, RebuildError> {
+impl Artifact {
+    pub(super) fn parse(key: &str) -> Result<Self, Error> {
         let parts: Vec<_> = key.split('/').collect();
-        if parts.len() != 5 || parts[0] != "packages" || parts[1] != "source" {
-            return Err(invalid(
-                key,
-                "expected packages/source/<package>/<version>/<package>_<version>.tar.gz",
-            ));
+        if parts.first() != Some(&"packages") || !matches!(parts.len(), 5 | 7) {
+            return Err(invalid(key, "invalid package object path"));
         }
-        let artifact = Self {
-            package: parts[2].into(),
-            version: parts[3].parse::<Version>().map_err(|e| invalid(key, e))?,
-        };
-        if artifact.filename() != parts[4] {
+        let n = parts.len();
+        let target = Target::parse_directory(&parts[1..n - 3].join("/"))
+            .ok_or_else(|| invalid(key, "invalid repository target"))?;
+        let artifact = Self::from_filename(target, parts[n - 1])?;
+        if artifact.archive_key() != key {
             return Err(invalid(
                 key,
                 "archive filename disagrees with its directory",
             ));
         }
         Ok(artifact)
+    }
+
+    pub(super) fn from_filename(target: Target, filename: &str) -> Result<Self, Error> {
+        let extension = match target {
+            Target::Source | Target::Linux { .. } => ".tar.gz",
+            Target::Windows { .. } => ".zip",
+            Target::Macos { .. } => ".tgz",
+        };
+        let mut stem = filename
+            .strip_suffix(extension)
+            .ok_or_else(|| invalid(filename, "archive extension disagrees with target"))?;
+        let mut r_triplet = None;
+        if matches!(target, Target::Linux { .. }) {
+            if let Some((identity, triplet)) = stem.split_once("_R_") {
+                if !valid_platform(triplet) {
+                    return Err(invalid(filename, "invalid platform triplet"));
+                }
+                stem = identity;
+                r_triplet = Some(triplet.into());
+            }
+        }
+        let (package, version) = stem
+            .split_once('_')
+            .ok_or_else(|| invalid(filename, "expected <package>_<version> archive filename"))?;
+        Ok(Self {
+            target,
+            package: package.into(),
+            version: version.parse().map_err(|e| invalid(filename, e))?,
+            r_triplet,
+        })
+    }
+
+    pub(super) fn from_repository_path(path: &str) -> Result<Self, Error> {
+        let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
+        let (target, filename) = match parts.as_slice() {
+            ["src", "contrib", filename] => (Target::Source, *filename),
+            ["bin", "windows", "contrib", series, filename] => (
+                Target::Windows {
+                    r_series: RSeries::parse(series)
+                        .ok_or_else(|| invalid(path, "invalid R series"))?,
+                },
+                *filename,
+            ),
+            [
+                "bin",
+                os @ ("macosx" | "linux"),
+                platform,
+                "contrib",
+                series,
+                filename,
+            ] => {
+                let platform =
+                    Platform::parse(platform).ok_or_else(|| invalid(path, "invalid platform"))?;
+                let r_series =
+                    RSeries::parse(series).ok_or_else(|| invalid(path, "invalid R series"))?;
+                (
+                    if *os == "macosx" {
+                        Target::Macos { platform, r_series }
+                    } else {
+                        Target::Linux { platform, r_series }
+                    },
+                    *filename,
+                )
+            }
+            _ => {
+                return Err(invalid(
+                    path,
+                    "expected a source or binary repository archive path",
+                ));
+            }
+        };
+        // Use the same filename acceptance rules as HTTP routing.
+        target
+            .archive_key(filename)
+            .ok_or_else(|| invalid(path, "invalid archive filename"))?;
+        Self::from_filename(target, filename)
+    }
+
+    pub(super) fn repository_path(&self) -> String {
+        format!("{}/{}", self.target.contrib(), self.filename())
     }
 
     pub(super) fn package(&self) -> &str {
@@ -153,7 +279,16 @@ impl SourceArtifact {
     }
 
     pub(super) fn filename(&self) -> String {
-        format!("{}_{}.tar.gz", self.package, self.version)
+        let extension = match self.target {
+            Target::Source | Target::Linux { .. } => ".tar.gz",
+            Target::Windows { .. } => ".zip",
+            Target::Macos { .. } => ".tgz",
+        };
+        let triplet = self
+            .r_triplet
+            .as_ref()
+            .map_or_else(String::new, |value| format!("_R_{value}"));
+        format!("{}_{}{triplet}{extension}", self.package, self.version)
     }
 
     pub(super) fn archive_key(&self) -> String {
@@ -165,6 +300,11 @@ impl SourceArtifact {
     }
 
     fn directory(&self) -> String {
-        format!("packages/source/{}/{}", self.package, self.version)
+        format!(
+            "packages/{}/{}/{}",
+            self.target.directory(),
+            self.package,
+            self.version
+        )
     }
 }

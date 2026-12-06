@@ -8,7 +8,7 @@ mod archive;
 mod error;
 mod model;
 
-pub use archive::description::source_description;
+pub use archive::description::{package_description, source_description};
 pub use archive::extract_binary;
 pub use error::{Error, Result};
 pub use model::{ArchiveLimits, BinaryArtifact, ExpectedPackage};

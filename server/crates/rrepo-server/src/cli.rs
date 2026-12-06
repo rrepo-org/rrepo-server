@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::{io::IsTerminal, net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use rrepo_server::storage::{self, Storage};
@@ -40,11 +40,18 @@ pub(crate) struct Args {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Show the current rebuild lock owner, without acquiring a lock.
+    /// Upload source and binary archives, inferring each artifact's target.
+    Upload(UploadArgs),
+    /// Delete selected source or binary archive paths and refresh their indexes.
+    Delete {
+        /// Repository paths, e.g. src/contrib/package_1.0.tar.gz. Prompt if omitted.
+        paths: Vec<String>,
+    },
+    /// Show the current writer lock owner, without acquiring a lock.
     Lock,
     /// Clear the current lock. Stop its previous writer before using this command.
     Unlock,
-    /// Regenerate indexes from saved descriptions.
+    /// Regenerate source and binary indexes from saved descriptions.
     Rebuild {
         /// Re-extract all descriptions from archives before rebuilding indexes.
         #[arg(long)]
@@ -52,7 +59,29 @@ pub(crate) enum Command {
     },
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, clap::Args)]
+pub(crate) struct UploadArgs {
+    /// Local package archives. With no files, open an interactive path prompt.
+    pub(crate) files: Vec<PathBuf>,
+    /// Replace existing artifacts; otherwise an existing destination is an error.
+    #[arg(long)]
+    pub(crate) force: bool,
+    /// Artifact kind when metadata is insufficient.
+    #[arg(long, value_parser = ["source", "windows", "macos", "linux"])]
+    pub(crate) kind: Option<String>,
+    /// Fallback platform, e.g. ubuntu-24.04-x86_64. Known targets are inferred per file.
+    #[arg(long)]
+    pub(crate) platform: Option<String>,
+    /// Fallback R major.minor series for binaries without build metadata.
+    #[arg(long)]
+    pub(crate) r_series: Option<String>,
+}
+
+pub(crate) fn interactive() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
 #[error("invalid configuration: {0}")]
 pub(crate) struct ConfigError(&'static str);
 

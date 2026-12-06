@@ -186,3 +186,8 @@ pub(super) async fn delete_if_matches(
         .await?;
     Ok(())
 }
+
+pub(super) async fn delete(client: &BlobContainerClient, key: &str) -> Result<(), Error> {
+    client.blob_client(key).delete(None).await?;
+    Ok(())
+}

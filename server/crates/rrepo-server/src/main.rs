@@ -1,4 +1,6 @@
 mod cli;
+mod delete;
+mod upload;
 
 use std::process::ExitCode;
 
@@ -9,19 +11,27 @@ use tokio::net::TcpListener;
 
 use cli::{Args, Command};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
 enum Error {
+    #[error("{0}")]
+    #[diagnostic(help(
+        "Pass the required command arguments, or use an interactive terminal. With Docker, use -it and mount the package directory."
+    ))]
+    InputRequired(String),
+    #[error(transparent)]
+    Task(#[from] tokio::task::JoinError),
     #[error(transparent)]
     Read(#[from] storage::ReadError),
-    #[error("rebuild cancelled; inspect the writer lock before restarting")]
+    #[error("operation cancelled; inspect the writer lock before restarting")]
     Cancelled,
     #[error(transparent)]
-    Rebuild(#[from] rrepo_server::repository::RebuildError),
+    #[diagnostic(transparent)]
+    Repository(#[from] rrepo_server::repository::Error),
     #[error(transparent)]
     Configuration(#[from] cli::ConfigError),
     #[error("cannot access configured bucket: {0}")]
     Storage(#[from] storage::Error),
-    #[error("server I/O failed: {0}")]
+    #[error("I/O failed: {0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -34,16 +44,31 @@ async fn main() -> ExitCode {
                 .unwrap_or_else(|_| "rrepo_server=info".into()),
         )
         .init();
-    let result = match &args.command {
-        None => serve(&args).await,
-        Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
-        Some(Command::Lock) => show_lock(&args).await,
-        Some(Command::Unlock) => unlock(&args).await,
+    let operation = async {
+        match &args.command {
+            None => serve(&args).await,
+            Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
+            Some(Command::Lock) => show_lock(&args).await,
+            Some(Command::Unlock) => unlock(&args).await,
+            Some(Command::Upload(options)) => upload::upload(&args, options.clone()).await,
+            Some(Command::Delete { paths }) => delete::delete(&args, paths.clone()).await,
+        }
+    };
+    let result = if args.command.is_some() {
+        tokio::select! {
+            result = operation => result,
+            signal = tokio::signal::ctrl_c() => match signal {
+                Ok(()) => Err(Error::Cancelled),
+                Err(error) => Err(Error::Io(error)),
+            },
+        }
+    } else {
+        operation.await
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tracing::error!(%error, "command failed");
+            eprintln!("{:?}", miette::Report::new(error));
             ExitCode::FAILURE
         }
     }
@@ -58,22 +83,16 @@ async fn connect(args: &Args) -> Result<Storage, Error> {
 
 async fn rebuild(args: &Args, full: bool) -> Result<(), Error> {
     let container = connect(args).await?;
-    let count = tokio::select! {
-        result = rrepo_server::repository::rebuild(&container, full) => result?,
-        signal = tokio::signal::ctrl_c() => {
-            signal?;
-            return Err(Error::Cancelled);
-        }
-    };
-    tracing::info!(packages = count, "rebuilt source repository index");
+    let count = rrepo_server::repository::rebuild(&container, full).await?;
+    tracing::info!(packages = count, "rebuilt repository indexes");
     Ok(())
 }
 
 async fn show_lock(args: &Args) -> Result<(), Error> {
     let container = connect(args).await?;
     match rrepo_server::repository::lock::owner(&container).await? {
-        Some(owner) => println!("Rebuild lock owner: {owner}"),
-        None => println!("No rebuild lock"),
+        Some(owner) => println!("Writer lock owner: {owner}"),
+        None => println!("No writer lock"),
     }
     Ok(())
 }
@@ -81,7 +100,7 @@ async fn show_lock(args: &Args) -> Result<(), Error> {
 async fn unlock(args: &Args) -> Result<(), Error> {
     let container = connect(args).await?;
     rrepo_server::repository::lock::unlock(&container).await?;
-    tracing::info!("rebuild lock cleared");
+    tracing::info!("writer lock cleared");
     Ok(())
 }
 

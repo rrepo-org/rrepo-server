@@ -29,12 +29,14 @@ impl WriteLock {
                 .await
             {
                 Ok(etag) => {
-                    tracing::info!(%owner, "acquired rebuild writer lock");
+                    tracing::info!(%owner, "acquired repository writer lock");
                     return Ok(Self { etag });
                 }
                 Err(error) if error.is_conflict() => {
                     if !waiting {
-                        tracing::info!("waiting for rebuild writer lock; cancel to stop waiting");
+                        tracing::info!(
+                            "waiting for repository writer lock; cancel to stop waiting"
+                        );
                         waiting = true;
                     }
                 }

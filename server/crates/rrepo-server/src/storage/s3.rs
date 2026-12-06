@@ -168,3 +168,14 @@ pub(super) async fn delete_if_matches(
         .map_err(error)?;
     Ok(())
 }
+
+pub(super) async fn delete(client: &Client, bucket: &str, key: &str) -> Result<(), Error> {
+    client
+        .delete_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .map_err(error)?;
+    Ok(())
+}
