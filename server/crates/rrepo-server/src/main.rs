@@ -2,6 +2,7 @@ mod cli;
 
 use std::process::ExitCode;
 
+use azure_storage_blobs::prelude::ContainerClient;
 use clap::Parser;
 use rrepo_server::storage;
 use tokio::net::TcpListener;
@@ -29,7 +30,11 @@ async fn main() -> ExitCode {
                 .unwrap_or_else(|_| "rrepo_server=info".into()),
         )
         .init();
-    match run(args).await {
+    let result = match &args.command {
+        None => serve(&args).await,
+        Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "startup or server failure");
@@ -38,7 +43,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: Args) -> Result<(), Error> {
+async fn connect(args: &Args) -> Result<ContainerClient, Error> {
     args.validate()?;
     let container = storage::container_client(
         &args.endpoint,
@@ -48,11 +53,18 @@ async fn run(args: Args) -> Result<(), Error> {
     );
     // Validate access without creating the container or writing any blobs.
     storage::check_access(&container).await?;
-    if let Some(Command::Rebuild { full }) = args.command {
-        let count = rrepo_server::repository::rebuild(&container, full).await?;
-        tracing::info!(packages = count, "rebuilt source repository index");
-        return Ok(());
-    }
+    Ok(container)
+}
+
+async fn rebuild(args: &Args, full: bool) -> Result<(), Error> {
+    let container = connect(args).await?;
+    let count = rrepo_server::repository::rebuild(&container, full).await?;
+    tracing::info!(packages = count, "rebuilt source repository index");
+    Ok(())
+}
+
+async fn serve(args: &Args) -> Result<(), Error> {
+    let container = connect(args).await?;
     let listener = TcpListener::bind(args.listen).await?;
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
