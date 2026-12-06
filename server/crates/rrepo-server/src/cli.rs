@@ -92,8 +92,8 @@ pub(crate) struct UploadArgs {
     /// Requested macOS platform; conflicting metadata is an error.
     #[arg(long, requires = "file")]
     pub(crate) platform: Option<String>,
-    /// Linux distro label (for example noble); architecture comes from the archive.
-    #[arg(long, requires = "file")]
+    /// Ubuntu release; architecture comes from the archive.
+    #[arg(long, requires = "file", value_parser = ["resolute", "noble", "jammy"])]
     pub(crate) linux_distro: Option<String>,
     /// Requested binary R major.minor series; conflicting metadata is an error.
     #[arg(long, requires = "file")]

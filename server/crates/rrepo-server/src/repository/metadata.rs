@@ -188,7 +188,12 @@ fn linux_platform(
         path: label.into(),
         field: "linux-distro",
     })?;
-    Platform::parse(distro).ok_or_else(|| invalid(label, "invalid Linux distro label"))?;
+    if !matches!(distro, "resolute" | "noble" | "jammy") {
+        return Err(invalid(
+            label,
+            "Linux uploads require resolute, noble, or jammy",
+        ));
+    }
     Platform::parse(&format!("{distro}-{architecture}"))
         .ok_or_else(|| invalid(label, "invalid Linux platform"))
 }

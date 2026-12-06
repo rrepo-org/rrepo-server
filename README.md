@@ -287,12 +287,10 @@ repository platform such as `noble-x86_64`. This must match the client's binary
 package type (for example `linux.binary.noble-x86_64`). Linux binaries must
 include their architecture in DESCRIPTION's Built triplet.
 
-The interactive Linux distro input uses native Cliclack autocomplete to suggest
-`jammy`, `noble`, and `resolute`, and accepts custom labels in the same prompt.
-Nothing is prefilled. Distro labels are not a fixed list of supported operating systems. They accept
-ASCII letters, digits, hyphens, underscores, and periods, starting with a letter
-or digit; the complete platform label including architecture is limited to 128
-bytes. Labels are preserved exactly, so clients must use the same spelling.
+Linux uploads support Ubuntu 26.04 LTS (`resolute`), 24.04 LTS (`noble`), and
+22.04 LTS (`jammy`). The native Cliclack select lists them newest first with
+Noble selected by default. There is no custom distro entry. Noninteractive
+uploads still require `--linux-distro` with one of these three values.
 The server does not verify distro or system-library compatibility. Our Linux
 client end-to-end coverage is Ubuntu Noble x86_64.
 

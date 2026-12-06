@@ -132,13 +132,13 @@ fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, E
                     "platform" => requested.platform = Some(cliclack::input(label).interact()?),
                     "linux-distro" => {
                         requested.linux_distro = Some(
-                            cliclack::input("Linux distro")
-                                .autocomplete(vec![
-                                    "jammy".to_owned(),
-                                    "noble".to_owned(),
-                                    "resolute".to_owned(),
-                                ])
-                                .interact()?,
+                            cliclack::select("Linux distro")
+                                .item("resolute", "Ubuntu 26.04 LTS", "Resolute")
+                                .item("noble", "Ubuntu 24.04 LTS", "Noble")
+                                .item("jammy", "Ubuntu 22.04 LTS", "Jammy")
+                                .initial_value("noble")
+                                .interact()?
+                                .to_owned(),
                         );
                     }
                     "r-series" => requested.r_series = Some(cliclack::input(label).interact()?),

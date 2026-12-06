@@ -104,7 +104,7 @@ async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
         let path = format!("/fixtures/{file}");
         let mut args = vec!["upload", &path];
         if file.contains("/linux-") {
-            args.extend(["--linux-distro", "ubuntu-24.04"]);
+            args.extend(["--linux-distro", "noble"]);
         }
         run(&cli, &args, true).await?;
     }
@@ -273,14 +273,16 @@ async fn check_uploaded(fixture: &Fixture) -> TestResult<BTreeMap<String, Vec<St
             .push(file.into());
     }
     for &(file, digest, description_digest, key, _, prefix) in BINARIES {
-        assert_eq!(fixture.read(key).await?, fixture_bytes(file, digest)?);
+        let key = key.replace("linux-ubuntu-24.04-", "linux-noble-");
+        let prefix = prefix.replace("linux-ubuntu-24.04-", "linux-noble-");
+        assert_eq!(fixture.read(&key).await?, fixture_bytes(file, digest)?);
         let (directory, filename) = key.rsplit_once('/').unwrap();
         assert_eq!(
             fixture.read(&format!("{directory}/DESCRIPTION")).await?,
             fixture_bytes(&format!("{file}.DESCRIPTION"), description_digest)?
         );
         indexes
-            .entry(prefix.into())
+            .entry(prefix)
             .or_insert_with(Vec::new)
             .push(filename.into());
     }
