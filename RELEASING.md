@@ -28,7 +28,7 @@ and attested. Prereleases receive only their versioned tags. The GitHub Release
 is announced after image publication succeeds; a failed release can still leave
 versioned images in GHCR, so inspect the run before retrying.
 
-## Signing and permissions
+## Signing
 
 The existing Azure signing account `rpx-signing-account` and certificate profile
 `rpx-public-trust` are reused. The existing signing identity has a separate
@@ -43,33 +43,9 @@ OIDC, not a stored Azure client secret. Cargo Dist expects `AZURE_CLIENT_ID`,
 `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` in the secrets context; they are
 configured as environment secrets and are identifiers, not credentials.
 
-The release environment permits only `v*` tags. Only repository administrators can
-create those tags, and separate rules prohibit tag updates and deletion. Release
-checks additionally require a version tag whose commit is on `main` and has a
-successful `CI` check. Pull requests run planning and unsigned validation only.
-Third-party workflow actions are pinned to commit SHAs.
-
-Main requires a pull request and resolved review threads, and rejects deletion
-and force pushes. No second reviewer is required, so solo maintenance remains
-possible. Ruleset definitions are kept in `.github/rulesets/`.
-
-The **Required CI** ruleset is initially disabled: earlier PRs in the bootstrap
-stack do not contain this workflow. After the stack is merged and `CI` passes on
-main, enable it before tagging:
-
-```sh
-RREPO_CI_RULESET_ID=$(gh api repos/rrepo-org/rrepo-server/rulesets \
-  --jq '.[] | select(.name == "Required CI") | .id')
-jq '.enforcement = "active"' .github/rulesets/main-ci.json \
-  | gh api --method PUT "repos/rrepo-org/rrepo-server/rulesets/$RREPO_CI_RULESET_ID" --input -
-```
-
-The rule then requires the `CI` check from GitHub Actions and an up-to-date branch.
-
 ## Cut a release
 
-1. Merge the reviewed stack into main and wait for CI to pass. Activate the CI
-   ruleset above when bootstrapping the repository.
+1. Merge the reviewed changes into main and wait for CI to pass.
 2. Verify the crate version and changelog. Keep the vendored crate unpublished;
    Cargo Dist distributes only `rrepo-server` and does not publish to crates.io.
 3. Check the generated workflow and planned artifacts:
