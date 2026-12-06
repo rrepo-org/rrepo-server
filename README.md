@@ -195,7 +195,8 @@ The binary tests seed all 17 published archives from the pinned Sentry and
 Azure Identity releases, with explicit per-target indexes. They check exact bytes,
 both index formats, platform/R-series separation, HEAD, write rejection, and
 invalid paths. ISO currencies remains source-only. Fixtures and provenance are
-in `server/crates/rrepo-server/tests/fixtures/`.
+in `server/crates/rrepo-server/tests/fixtures/`; the static Rust metadata tables
+and release provenance are in `tests/integration/data.rs` within the server crate.
 
 See `server/crates/r-archive/VENDORED.md` for the upstream revision, license,
 and local changes.

@@ -3138,7 +3138,6 @@ dependencies = [
  "r-packages-parser",
  "rcgen",
  "reqwest",
- "serde",
  "serde_json",
  "sha2",
  "tempfile",

@@ -1,37 +1,10 @@
+use crate::data::SOURCES;
 use crate::support::{Backend, Fixture as Repository, TestResult, fixture_bytes};
 use r_packages::Packages;
 use reqwest::StatusCode;
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct Fixture {
-    file: String,
-    sha256: String,
-}
-
-impl Fixture {
-    fn bytes(&self) -> TestResult<Vec<u8>> {
-        fixture_bytes(&self.file, &self.sha256)
-    }
-
-    fn key(&self) -> String {
-        let (package, version) = self
-            .file
-            .strip_suffix(".tar.gz")
-            .unwrap()
-            .split_once('_')
-            .unwrap();
-        format!("packages/source/{package}/{version}/{}", self.file)
-    }
-
-    fn description_key(&self) -> String {
-        let key = self.key();
-        format!("{}/DESCRIPTION", key.rsplit_once('/').unwrap().0)
-    }
-}
 
 impl Repository {
-    async fn assert_serves(&self, expected: &[&str], fixture: &Fixture) -> TestResult {
+    async fn assert_serves(&self, expected: &[&str], file: &str, sha256: &str) -> TestResult {
         let before = self.snapshot().await?;
         let server = self.serve().await?;
         let http = &server.http;
@@ -71,7 +44,7 @@ impl Repository {
             )?;
             assert_eq!(decoded, text);
         }
-        let url = format!("{base}/src/contrib/{}", fixture.file);
+        let url = format!("{base}/src/contrib/{file}");
         let bytes = http
             .get(&url)
             .send()
@@ -79,7 +52,7 @@ impl Repository {
             .error_for_status()?
             .bytes()
             .await?;
-        assert_eq!(bytes.as_ref(), fixture.bytes()?);
+        assert_eq!(bytes.as_ref(), fixture_bytes(file, sha256)?);
         assert_eq!(http.head(&url).send().await?.status(), StatusCode::OK);
         assert_eq!(
             http.put(&url).send().await?.status(),
@@ -115,13 +88,13 @@ async fn s3() -> TestResult {
 }
 
 async fn check_rebuild(repo: &Repository) -> TestResult {
-    let fixtures: Vec<Fixture> = serde_json::from_str(include_str!("../fixtures/manifest.json"))?;
-    for fixture in &fixtures {
+    for &(file, sha256, key, _) in SOURCES {
         repo.storage
-            .write(&fixture.key(), fixture.bytes()?, "application/gzip")
+            .write(key, fixture_bytes(file, sha256)?, "application/gzip")
             .await?;
     }
-    repo.assert_serves(&[], &fixtures[0]).await?;
+    let (file, sha256, _, _) = SOURCES[0];
+    repo.assert_serves(&[], file, sha256).await?;
     repo.rebuild(false, false).await?;
     repo.rebuild(true, true).await?;
     let expected = [
@@ -130,44 +103,42 @@ async fn check_rebuild(repo: &Repository) -> TestResult {
         "isocurrencies 0.1.0",
         "sentry.sdk 0.1.1",
     ];
-    repo.assert_serves(&expected, &fixtures[0]).await?;
-    repo.assert_serves(&expected, &fixtures[0]).await?;
-    check_repair(repo, &fixtures).await?;
-    check_bucket_changes(repo, &fixtures).await?;
+    repo.assert_serves(&expected, file, sha256).await?;
+    repo.assert_serves(&expected, file, sha256).await?;
+    check_repair(repo).await?;
+    check_bucket_changes(repo).await?;
     Ok(())
 }
 
-async fn check_repair(repo: &Repository, fixtures: &[Fixture]) -> TestResult {
+async fn check_repair(repo: &Repository) -> TestResult {
     let before = repo.snapshot().await?;
     repo.delete("indexes/source/PACKAGES").await?;
     repo.delete("indexes/source/PACKAGES.gz").await?;
     repo.rebuild(false, true).await?;
     let after = repo.snapshot().await?;
-    for fixture in fixtures {
-        assert_eq!(
-            before[&fixture.description_key()],
-            after[&fixture.description_key()]
-        );
+    for &(_, _, _, key) in SOURCES {
+        assert_eq!(before[key], after[key]);
     }
-    let key = fixtures[0].description_key();
-    let original = repo.read(&key).await?;
-    repo.delete(&key).await?;
+    let (_, _, _, key) = SOURCES[0];
+    let original = repo.read(key).await?;
+    repo.delete(key).await?;
     let index = repo.read("indexes/source/PACKAGES").await?;
     repo.rebuild(false, false).await?;
     assert_eq!(index, repo.read("indexes/source/PACKAGES").await?);
     repo.rebuild(true, true).await?;
-    assert_eq!(original, repo.read(&key).await?);
+    assert_eq!(original, repo.read(key).await?);
     repo.storage
-        .write(&key, b"invalid DESCRIPTION".to_vec(), "text/plain")
+        .write(key, b"invalid DESCRIPTION".to_vec(), "text/plain")
         .await?;
     repo.rebuild(true, true).await?;
-    assert_eq!(original, repo.read(&key).await?);
+    assert_eq!(original, repo.read(key).await?);
     Ok(())
 }
 
-async fn check_bucket_changes(repo: &Repository, fixtures: &[Fixture]) -> TestResult {
-    let fixture = &fixtures[2];
-    repo.delete(&fixture.key()).await?;
+async fn check_bucket_changes(repo: &Repository) -> TestResult {
+    let (file, sha256, key, description_key) = SOURCES[2];
+    let (served_file, served_sha256, _, _) = SOURCES[0];
+    repo.delete(key).await?;
     // Its orphaned description must not remain in the index.
     repo.rebuild(false, true).await?;
     repo.assert_serves(
@@ -176,12 +147,13 @@ async fn check_bucket_changes(repo: &Repository, fixtures: &[Fixture]) -> TestRe
             "isocurrencies 0.1.0",
             "sentry.sdk 0.1.1",
         ],
-        &fixtures[0],
+        served_file,
+        served_sha256,
     )
     .await?;
-    repo.delete(&fixture.description_key()).await?;
+    repo.delete(description_key).await?;
     repo.storage
-        .write(&fixture.key(), fixture.bytes()?, "application/gzip")
+        .write(key, fixture_bytes(file, sha256)?, "application/gzip")
         .await?;
     repo.rebuild(false, false).await?;
     repo.rebuild(true, true).await?;
@@ -192,7 +164,8 @@ async fn check_bucket_changes(repo: &Repository, fixtures: &[Fixture]) -> TestRe
             "isocurrencies 0.1.0",
             "sentry.sdk 0.1.1",
         ],
-        &fixtures[0],
+        served_file,
+        served_sha256,
     )
     .await?;
     Ok(())

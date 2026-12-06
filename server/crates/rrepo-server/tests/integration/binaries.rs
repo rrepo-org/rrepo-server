@@ -1,57 +1,12 @@
 use std::{collections::BTreeMap, io::Write};
 
+use crate::data::BINARIES;
 use crate::support::{Backend, Fixture as BackendFixture, TestResult, fixture_bytes};
 use flate2::{Compression, write::GzEncoder};
 use r_packages::{PackageRecord, Packages};
 use reqwest::{Client, Method, StatusCode};
-use serde::Deserialize;
 
 type Indexes = BTreeMap<(String, String), Vec<PackageRecord>>;
-
-#[derive(Deserialize)]
-struct Fixture {
-    file: String,
-    description_file: String,
-    sha256: String,
-    description_sha256: String,
-    key: String,
-    contrib: String,
-    index_prefix: String,
-    #[serde(rename = "bundle_entry")]
-    filename: String,
-}
-
-impl Fixture {
-    fn archive(&self) -> TestResult<Vec<u8>> {
-        fixture_bytes(&self.file, &self.sha256)
-    }
-
-    fn record(&self) -> TestResult<PackageRecord> {
-        let bytes = fixture_bytes(&self.description_file, &self.description_sha256)?;
-        let document = Packages::parse(std::str::from_utf8(&bytes)?);
-        assert!(document.validate().is_empty());
-        assert_eq!(document.len(), 1);
-        let description = document.record(0).unwrap();
-        Ok(PackageRecord::builder(
-            description.package().unwrap().as_str(),
-            description.version().unwrap().as_str(),
-        )?
-        .field("Built", description.built().unwrap().as_str())?
-        .field("File", &self.filename)?
-        .build())
-    }
-
-    fn content_type(&self) -> &'static str {
-        if std::path::Path::new(&self.filename)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-        {
-            "application/zip"
-        } else {
-            "application/gzip"
-        }
-    }
-}
 
 #[tokio::test]
 async fn azure() -> TestResult {
@@ -67,10 +22,8 @@ async fn s3() -> TestResult {
 
 async fn check_binaries(backend: &BackendFixture) -> TestResult {
     let container = &backend.storage;
-    let fixtures: Vec<Fixture> =
-        serde_json::from_str(include_str!("../fixtures/binary-manifest.json"))?;
-    assert_eq!(fixtures.len(), 17);
-    let indexes = seed_archives(container, &fixtures).await?;
+    assert_eq!(BINARIES.len(), 17);
+    let indexes = seed_archives(container).await?;
     let server = backend.serve().await?;
     let http = &server.http;
     let base = &server.base;
@@ -84,12 +37,13 @@ async fn check_binaries(backend: &BackendFixture) -> TestResult {
         );
     }
     check_indexes(container, http, base, indexes).await?;
-    for fixture in &fixtures {
-        let bytes = fixture.archive()?;
-        let url = format!("{base}{}/{}", fixture.contrib, fixture.filename);
-        assert_download(http, &url, &bytes, fixture.content_type()).await?;
+    for &(file, sha256, _, key, contrib, _) in BINARIES {
+        let bytes = fixture_bytes(file, sha256)?;
+        let filename = file.rsplit('/').next().unwrap();
+        let url = format!("{base}{contrib}/{filename}");
+        assert_download(http, &url, &bytes, content_type(file)).await?;
         assert_eq!(
-            http.get(format!("{base}/blobs/{}", fixture.key))
+            http.get(format!("{base}/blobs/{key}"))
                 .send()
                 .await?
                 .status(),
@@ -101,19 +55,28 @@ async fn check_binaries(backend: &BackendFixture) -> TestResult {
     Ok(())
 }
 
-async fn seed_archives(
-    container: &rrepo_server::storage::Storage,
-    fixtures: &[Fixture],
-) -> TestResult<Indexes> {
+async fn seed_archives(container: &rrepo_server::storage::Storage) -> TestResult<Indexes> {
     let mut indexes: Indexes = BTreeMap::new();
-    for fixture in fixtures {
+    for &(file, sha256, description_sha256, key, contrib, index_prefix) in BINARIES {
         container
-            .write(&fixture.key, fixture.archive()?, fixture.content_type())
+            .write(key, fixture_bytes(file, sha256)?, content_type(file))
             .await?;
+        let bytes = fixture_bytes(&format!("{file}.DESCRIPTION"), description_sha256)?;
+        let document = Packages::parse(std::str::from_utf8(&bytes)?);
+        assert!(document.validate().is_empty());
+        assert_eq!(document.len(), 1);
+        let description = document.record(0).unwrap();
+        let record = PackageRecord::builder(
+            description.package().unwrap().as_str(),
+            description.version().unwrap().as_str(),
+        )?
+        .field("Built", description.built().unwrap().as_str())?
+        .field("File", file.rsplit('/').next().unwrap())?
+        .build();
         indexes
-            .entry((fixture.contrib.clone(), fixture.index_prefix.clone()))
+            .entry((contrib.to_owned(), index_prefix.to_owned()))
             .or_default()
-            .push(fixture.record()?);
+            .push(record);
     }
     Ok(indexes)
 }
@@ -200,4 +163,15 @@ async fn check_rejected_paths(http: &Client, base: &str) -> TestResult {
         );
     }
     Ok(())
+}
+
+fn content_type(file: &str) -> &'static str {
+    if std::path::Path::new(file)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+    {
+        "application/zip"
+    } else {
+        "application/gzip"
+    }
 }
