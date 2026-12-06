@@ -7,21 +7,19 @@ use rrepo_server::repository::{
 
 use crate::{
     Error,
-    cli::{self, Connection, UploadArgs},
-    connections::connect,
+    cli::{Connection, UploadArgs, interactive},
+    connections::{connect, remember, resolve},
 };
 
 pub(crate) async fn run(connection: Connection, options: UploadArgs) -> Result<(), Error> {
-    let interactive = crate::cli::interactive();
-    if interactive {
+    if interactive() {
         cliclack::intro("Upload packages")?;
     }
     let mut progress = None;
     let result = super::interruptible(async {
-        let connection =
-            tokio::task::spawn_blocking(move || crate::connections::resolve(connection)).await??;
+        let connection = tokio::task::spawn_blocking(move || resolve(connection)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
-        if cli::interactive() {
+        if interactive() {
             progress = Some(cliclack::progress_bar(1));
         }
         let progress = progress.as_ref();
@@ -29,10 +27,8 @@ pub(crate) async fn run(connection: Connection, options: UploadArgs) -> Result<(
             progress.start("Connecting to repository");
         }
         let storage = connect(&connection).await?;
-        if interactive
-            && let Err(error) =
-                tokio::task::spawn_blocking(move || crate::connections::remember(connection))
-                    .await?
+        if interactive()
+            && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
         {
             tracing::warn!(%error, "could not save recent connection");
         }
@@ -53,7 +49,7 @@ pub(crate) async fn run(connection: Connection, options: UploadArgs) -> Result<(
     if let Some(progress) = &progress {
         progress.clear();
     }
-    if interactive {
+    if interactive() {
         match &result {
             Ok(()) => cliclack::outro("Upload complete.")?,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -89,7 +85,7 @@ fn prepare(options: UploadArgs) -> Result<(Vec<Upload>, bool), Error> {
 }
 
 fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
-    if !cli::interactive() {
+    if !interactive() {
         return Err(Error::InputRequired(
             "upload requires one local archive, or a terminal to select files".into(),
         ));
@@ -146,7 +142,7 @@ fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, E
     loop {
         match repository::upload::prepare(path.to_path_buf(), &requested) {
             Ok(input) => return Ok(input),
-            Err(repository::Error::MissingTargetField { field, .. }) if cli::interactive() => {
+            Err(repository::Error::MissingTargetField { field, .. }) if interactive() => {
                 let label = format!("{}: {field}", path.display());
                 match field {
                     "kind" => {

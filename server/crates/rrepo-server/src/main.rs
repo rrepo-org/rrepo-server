@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use rrepo_server::storage;
 
-use cli::{Args, Command};
+use cli::{Args, Command, interactive};
 use error::Error;
 
 #[tokio::main]
@@ -19,7 +19,7 @@ async fn main() -> miette::Result<ExitCode> {
         listen,
     } = Args::parse();
     let default_filter = match &command {
-        Command::Upload(_) | Command::Delete { .. } if cli::interactive() => "warn",
+        Command::Upload(_) | Command::Delete { .. } if interactive() => "warn",
         _ => "rrepo_server=info",
     };
     tracing_subscriber::fmt()

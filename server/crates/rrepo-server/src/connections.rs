@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error,
-    cli::{self, Connection, Provider},
+    cli::{Connection, Provider, interactive},
     storage::Storage,
 };
 
@@ -47,7 +47,7 @@ pub(crate) fn resolve(mut connection: Connection) -> Result<Connection, Error> {
         || connection.bucket.is_none()
         || (connection.storage == Some(Provider::Azure)
             && connection.azure_storage_account.is_none());
-    if !missing || !cli::interactive() {
+    if !missing || !interactive() {
         connection.validate()?;
         return Ok(connection);
     }

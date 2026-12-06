@@ -3,8 +3,8 @@ use rrepo_server::repository;
 
 use crate::{
     Error,
-    cli::{self, Connection},
-    connections::connect,
+    cli::{Connection, interactive},
+    connections::{connect, remember, resolve},
 };
 
 pub(crate) async fn run(
@@ -12,24 +12,20 @@ pub(crate) async fn run(
     package: Option<String>,
     version: Option<Version>,
 ) -> Result<(), Error> {
-    let interactive = crate::cli::interactive();
-    if interactive {
+    if interactive() {
         cliclack::intro("Delete package versions")?;
     }
     let mut progress = None;
     let result = super::interruptible(async {
-        let connection =
-            tokio::task::spawn_blocking(move || crate::connections::resolve(connection)).await??;
-        if (package.is_none() || version.is_none()) && !cli::interactive() {
+        let connection = tokio::task::spawn_blocking(move || resolve(connection)).await??;
+        if (package.is_none() || version.is_none()) && !interactive() {
             return Err(Error::InputRequired(
                 "delete requires a package name and version".into(),
             ));
         }
         let storage = connect(&connection).await?;
-        if interactive
-            && let Err(error) =
-                tokio::task::spawn_blocking(move || crate::connections::remember(connection))
-                    .await?
+        if interactive()
+            && let Err(error) = tokio::task::spawn_blocking(move || remember(connection)).await?
         {
             tracing::warn!(%error, "could not save recent connection");
         }
@@ -57,7 +53,7 @@ pub(crate) async fn run(
             })
             .await??
         };
-        if cli::interactive() {
+        if interactive() {
             progress = Some(cliclack::progress_bar(1));
         }
         let progress = progress.as_ref();
@@ -81,7 +77,7 @@ pub(crate) async fn run(
     if let Some(progress) = &progress {
         progress.clear();
     }
-    if interactive {
+    if interactive() {
         match &result {
             Ok(()) => cliclack::outro("Deletion complete.")?,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
