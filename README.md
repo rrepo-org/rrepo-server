@@ -202,51 +202,55 @@ DESCRIPTION or index is a separate publication, with no multi-object transaction
 The two index formats can temporarily disagree, and interrupted publication
 requires another rebuild after manual lock recovery.
 
-Upload source and binary packages together (storage configuration uses the same
-flags/environment as the server):
+Upload one explicit package archive, or open the interactive multi-file form
+(storage configuration uses the same flags/environment as the server):
 
 ```sh
-rrepo-server upload package_1.0.tar.gz package_1.0.zip
-# For mixed batches, keep Linux archives under linux-<platform> directories:
-rrepo-server upload release/azidentity_*.tar.gz binaries/*/*
-# For a Linux-only batch, supply the platform explicitly:
-rrepo-server upload binaries/linux/* --platform noble-x86_64
+rrepo-server upload package_1.0.tar.gz
+rrepo-server upload package_1.0.zip
+rrepo-server upload azidentity_1.2.0_R_x86_64-pc-linux-gnu.tar.gz --linux-distro noble
 rrepo-server upload package_1.0.tar.gz --force
+# Select multiple archives, then answer missing target details for each file:
 rrepo-server upload
 
 rrepo-server delete package 1.0
 rrepo-server delete
 ```
 
-Upload takes actual package archives, not outer ZIP bundles containing them.
-Keep separate CI artifact directories so equal filenames for different targets
-are not overwritten before upload. Shell wildcards are expanded by the caller;
-the command accepts a list of files, not a recursive directory scan.
+An explicit upload accepts exactly one file. For CI, invoke it once per artifact;
+pass the Linux distro from the build matrix when uploading a Linux binary.
+Files can live anywhere: local parent directories never determine the target.
+Keep separate CI artifact directories when equal filenames would otherwise
+overwrite each other. Upload takes actual package archives, not outer ZIP bundles
+containing them or directories. A wildcard expanding to multiple files is rejected;
+use a shell loop for noninteractive uploads of several files.
 
 Each input is inspected before acquiring the writer lock. DESCRIPTION supplies
 package/version and, when present, the Built R series and platform triplet.
 Windows ZIP and macOS TGZ formats also identify their target families. Known
 Darwin 20/23 triplets map to the existing Big Sur/Sonoma repository labels;
-other macOS labels need an explicit platform. Linux distribution cannot be inferred from its
-triplet: pass `--platform`, or preserve a `linux-<platform>` parent directory.
-There is no GitHub-specific artifact-directory parser.
+other macOS labels need an explicit `--platform`. Linux distribution cannot be
+inferred from its triplet: supply `--linux-distro noble`, or answer the distro
+prompt. The archive's architecture is appended to that label, producing a
+repository platform such as `noble-x86_64`. This must match the client's binary
+package type (for example `linux.binary.noble-x86_64`). Linux binaries must
+include their architecture in DESCRIPTION's Built triplet.
 
-`--kind source|windows|macos|linux`, `--platform`, and `--r-series` are optional
-requested target values, resolved once into a definitive target during preparation.
-Kind is an enum, R series is typed, and platform labels remain strings. Supplied
-values fill missing information but conflicting detected values are errors;
-R-series compatibility is never inferred across series. `--kind` constrains every
-file, `--r-series` constrains binaries, and `--platform` constrains macOS/Linux
-packages. Sources have neither a binary platform nor R series, and Windows has a
-fixed x86_64 platform.
+`--kind source|windows|macos|linux`, `--platform`, `--linux-distro`, and `--r-series`
+require an explicit file and apply only to it. Kind is an enum, R series is typed,
+and platform/distro labels remain strings. Supplied values fill missing information
+but conflicting detected values are errors; R-series compatibility is never
+inferred across series. `--platform` is macOS-only and `--linux-distro` is Linux-only.
+Sources have neither a binary platform nor R series, and Windows has a fixed
+x86_64 platform.
 
-For mixed macOS/Linux uploads, use `linux-noble-x86_64` parent directories for
-Linux archives instead of applying a Linux `--platform` to the macOS files too.
-For mixed R-series uploads, omit `--r-series` and use each archive's metadata.
-Fully specified commands do not prompt. With no upload files, Cliclack offers a path
-prompt with filesystem completion and an explicit replacement choice. Missing
-metadata prompts only when stdin and stderr are terminals. Noninteractive
-commands report missing information through miette instead of waiting for input.
+Fully specified commands do not prompt. Bare `upload` requires a terminal and
+opens Cliclack's path form with filesystem completion, an option to add more
+archives, and an explicit replacement choice. Missing metadata is requested
+separately for each file; answers do not carry over to another archive. All files
+are resolved before any publication. An explicit file with missing metadata also
+prompts when stdin and stderr are terminals. Noninteractive commands report
+missing information through miette instead of waiting for input.
 For Docker, mount local archives and use container paths; interactive forms also
 require `docker run -it`.
 
@@ -274,7 +278,7 @@ reports that changes may be partial. Stop the writer, clear the lock, and use
 `rebuild --full` to recover derived data before retrying. Rebuild now covers source
 and binary targets, and treats their stored target paths as authoritative.
 
-The Azure CLI image test covers batch upload, replacement, deletion, and index
+The Azure CLI image test covers single-file uploads, replacement, deletion, and index
 updates. Interactive terminal prompts remain outside automated coverage. The
 renv test seeds storage directly and exercises full rebuilding, source and binary
 index generation, and package installation through HTTP.
@@ -428,7 +432,7 @@ The mutation test automatically builds the Ubuntu CI image through Bake, copies
 the package fixtures into it, and executes the actual `rrepo-server` CLI there.
 It uses Azurite and the same simulated managed identity endpoint as the runtime
 image test; no credentials or storage service need to be supplied by the caller.
-This test is Azure-only. It uploads all 21 source/binary archives in one batch,
+This test is Azure-only. It uploads all 21 source/binary archives individually,
 checks archives, DESCRIPTION sidecars, and both index formats, rejects invalid
 inputs and overwrites, verifies `--force` repairs replaced bytes, and deletes a
 package version across all targets while retaining other versions. It also checks

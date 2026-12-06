@@ -67,19 +67,22 @@ pub(crate) enum Command {
 
 #[derive(Clone, clap::Args)]
 pub(crate) struct UploadArgs {
-    /// Local package archives. With no files, open an interactive path prompt.
-    pub(crate) files: Vec<PathBuf>,
+    /// One local package archive. Omit to select multiple files interactively.
+    pub(crate) file: Option<PathBuf>,
     /// Replace existing artifacts; otherwise an existing destination is an error.
     #[arg(long)]
     pub(crate) force: bool,
     /// Requested artifact kind; conflicting metadata is an error.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, requires = "file")]
     pub(crate) kind: Option<ArtifactKind>,
-    /// Requested macOS/Linux platform; conflicting metadata is an error.
-    #[arg(long)]
+    /// Requested macOS platform; conflicting metadata is an error.
+    #[arg(long, requires = "file")]
     pub(crate) platform: Option<String>,
+    /// Linux distro label (for example noble); architecture comes from the archive.
+    #[arg(long, requires = "file")]
+    pub(crate) linux_distro: Option<String>,
     /// Requested binary R major.minor series; conflicting metadata is an error.
-    #[arg(long)]
+    #[arg(long, requires = "file")]
     pub(crate) r_series: Option<RSeries>,
 }
 

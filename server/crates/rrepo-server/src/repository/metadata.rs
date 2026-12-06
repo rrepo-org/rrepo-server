@@ -88,6 +88,12 @@ pub(super) fn resolve(
     if detected.is_some_and(|detected| detected != kind) {
         return Err(invalid(&label, "--kind disagrees with archive metadata"));
     }
+    if requested.linux_distro.is_some() && kind != ArtifactKind::Linux {
+        return Err(invalid(&label, "--linux-distro requires a Linux binary"));
+    }
+    if requested.platform.is_some() && kind != ArtifactKind::Macos {
+        return Err(invalid(&label, "--platform requires a macOS binary"));
+    }
     if let (Some((detected, _)), Some(requested)) = (&built, &requested.r_series)
         && detected != requested
     {
@@ -122,7 +128,7 @@ pub(super) fn resolve(
             r_series: r_series()?,
         }),
         ArtifactKind::Linux => Ok(Target::Linux {
-            platform: resolve_platform(linux_directory_hint(path), requested, &label)?,
+            platform: linux_platform(triplet, requested.linux_distro.as_deref(), &label)?,
             r_series: r_series()?,
         }),
     }
@@ -136,10 +142,7 @@ fn resolve_platform(
     if let (Some(detected), Some(requested)) = (&inferred, &requested.platform)
         && detected != requested
     {
-        return Err(invalid(
-            label,
-            "--platform disagrees with archive metadata or directory",
-        ));
+        return Err(invalid(label, "--platform disagrees with archive metadata"));
     }
     let platform = inferred
         .or_else(|| requested.platform.clone())
@@ -167,14 +170,27 @@ fn macos_platform(triplet: &Triple) -> Option<String> {
     Some(format!("{release}-{arch}"))
 }
 
-fn linux_directory_hint(path: &Path) -> Option<String> {
-    for parent in path.ancestors().skip(1) {
-        let name = parent.file_name()?.to_str()?;
-        if let Some(platform) = name.strip_prefix("linux-") {
-            return Some(platform.into());
+fn linux_platform(
+    triplet: Option<&Triple>,
+    distro: Option<&str>,
+    label: &str,
+) -> Result<Platform, Error> {
+    let architecture = match triplet.map(|triplet| triplet.architecture) {
+        None | Some(Architecture::Unknown) => {
+            return Err(invalid(
+                label,
+                "Linux binary is missing its Built architecture",
+            ));
         }
-    }
-    None
+        Some(architecture) => architecture,
+    };
+    let distro = distro.ok_or_else(|| Error::MissingTargetField {
+        path: label.into(),
+        field: "linux-distro",
+    })?;
+    Platform::parse(distro).ok_or_else(|| invalid(label, "invalid Linux distro label"))?;
+    Platform::parse(&format!("{distro}-{architecture}"))
+        .ok_or_else(|| invalid(label, "invalid Linux platform"))
 }
 
 pub(super) fn validate_target(

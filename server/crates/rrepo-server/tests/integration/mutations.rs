@@ -38,16 +38,20 @@ async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
         .await?;
 
     check_invalid_inputs(&fixture, &cli).await?;
-    let files: Vec<_> = SOURCES
-        .iter()
-        .map(|row| row.0)
-        .chain(BINARIES.iter().map(|row| row.0))
-        .map(|file| format!("/fixtures/{file}"))
-        .collect();
-    let mut args = vec!["upload"];
-    args.extend(files.iter().map(String::as_str));
-    // Both mutation commands must wait for the existing repository writer.
-    run_after_unlock(&fixture, &cli, &args).await?;
+    // Explicit uploads accept one archive, including in CI matrix jobs.
+    let source = format!("/fixtures/{}", SOURCES[0].0);
+    run_after_unlock(&fixture, &cli, &["upload", &source]).await?;
+    for file in SOURCES.iter().skip(1).map(|row| row.0) {
+        run(&cli, &["upload", &format!("/fixtures/{file}")], true).await?;
+    }
+    for file in BINARIES.iter().map(|row| row.0) {
+        let path = format!("/fixtures/{file}");
+        let mut args = vec!["upload", &path];
+        if file.contains("/linux-") {
+            args.extend(["--linux-distro", "ubuntu-24.04"]);
+        }
+        run(&cli, &args, true).await?;
+    }
     let mut indexes = check_uploaded(&fixture).await?;
     check_indexes(&fixture, &indexes).await?;
     check_replacement(&fixture, &cli).await?;
@@ -176,10 +180,21 @@ async fn check_invalid_inputs(fixture: &Fixture, cli: &ContainerAsync<GenericIma
         let error = run(cli, &["upload", &path, flag, value], false).await?;
         assert!(error.contains(flag), "{error}");
     }
+    // Even the old linux-<platform> directory must not supply the distro.
+    let error = run(cli, &["upload", &path], false).await?;
+    assert!(error.contains("linux-distro"), "{error}");
+    for args in [
+        vec!["upload", "--linux-distro", "noble"],
+        vec!["upload", "--platform", "big-sur-arm64"],
+        vec!["upload", "--kind", "source"],
+        vec!["upload", "--r-series", "4.6"],
+    ] {
+        run(cli, &args, false).await?;
+    }
     let source = format!("/fixtures/{}", SOURCES[1].0);
     let error = run(cli, &["upload", &source, &source], false).await?;
-    assert!(error.contains("duplicate"), "{error}");
-    // A valid first input must not be published if a later archive is invalid.
+    assert!(error.contains("unexpected argument"), "{error}");
+    // Extra files are rejected before publishing anything.
     let error = run(cli, &["upload", &source, "/fixtures/README.md"], false).await?;
     assert!(!error.is_empty());
     assert!(fixture.storage.list_keys("").await?.is_empty());

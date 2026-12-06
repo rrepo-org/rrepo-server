@@ -30,6 +30,7 @@ pub enum ArtifactKind {
 pub struct RequestedTarget {
     pub kind: Option<ArtifactKind>,
     pub platform: Option<String>,
+    pub linux_distro: Option<String>,
     pub r_series: Option<super::RSeries>,
 }
 
