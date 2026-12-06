@@ -22,11 +22,11 @@ the public API.
 Start the server with one command after setting the storage environment variables:
 
 ```sh
-cargo run --manifest-path server/Cargo.toml -p rrepo-server
+cargo run --manifest-path server/Cargo.toml -p rrepo-server -- serve
 ```
 
-Running `rrepo-server` without arguments or storage environment settings prints
-help and exits successfully. With storage configuration, the same command starts
+Running `rrepo-server` without a subcommand prints help and exits successfully,
+even when storage environment variables are set. Use `rrepo-server serve` to start
 the server; incomplete configuration still reports the missing fields.
 
 The compiled `rrepo-server` binary accepts the same configuration. Serving needs
@@ -100,7 +100,7 @@ and authenticated in the same environment as the binary; the Docker images do no
 include it.
 
 ```sh
-rrepo-server --storage azure --azure-storage-account mypackages --bucket cran
+rrepo-server --storage azure --azure-storage-account mypackages --bucket cran serve
 ```
 
 **AWS S3 support is experimental, with best-effort emulator testing.** Azure is
@@ -114,7 +114,7 @@ no duplicate application flags for AWS keys or region.
 
 ```sh
 AWS_PROFILE=development AWS_REGION=eu-central-1 \
-  rrepo-server --storage s3 --bucket my-r-packages
+  rrepo-server --storage s3 --bucket my-r-packages serve
 ```
 
 Configuration and bucket access are checked at startup. Startup does not
@@ -211,7 +211,8 @@ cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild --full
 With the compiled binary on your PATH and storage environment variables set:
 
 ```sh
-rrepo-server                 # Start the read-only server.
+rrepo-server                 # Show help.
+rrepo-server serve           # Start the read-only server.
 rrepo-server rebuild         # Rebuild source and binary indexes from saved descriptions.
 rrepo-server rebuild --full  # Re-extract descriptions and rebuild indexes.
 rrepo-server lock            # Show the current writer lock owner.
@@ -369,7 +370,7 @@ One multistage `Dockerfile` builds the release binary once for both Bake targets
 
 | Target | Local tag | Purpose |
 | --- | --- | --- |
-| `runtime` | `rrepo-server:dev` | Non-root, shell-free distroless image; binary entrypoint starts the server when given no subcommand |
+| `runtime` | `rrepo-server:dev` | Non-root, shell-free distroless image; binary entrypoint with `serve` as the default command |
 | `ci` | `rrepo-server:dev-ci` | Ubuntu 24.04 with the same binary on PATH, certificates, and runtime libraries; defaults to Bash with no entrypoint |
 
 The CI image retains Ubuntu's default root user so jobs can install their own

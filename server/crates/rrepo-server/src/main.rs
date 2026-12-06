@@ -41,7 +41,7 @@ enum Error {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    if std::env::args_os().len() == 1 && args.connection == cli::Connection::default() {
+    if args.command.is_none() {
         return match Args::command().print_help() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -50,7 +50,8 @@ async fn main() -> ExitCode {
             }
         };
     }
-    let interactive = cli::interactive() && args.command.is_some();
+    let is_maintenance = !matches!(args.command, Some(Command::Serve));
+    let interactive = cli::interactive() && is_maintenance;
     let show_progress = interactive
         && matches!(
             args.command,
@@ -69,7 +70,6 @@ async fn main() -> ExitCode {
             }),
         )
         .init();
-    let is_command = args.command.is_some();
     let operation = async {
         if interactive {
             cliclack::intro(match &args.command {
@@ -80,7 +80,8 @@ async fn main() -> ExitCode {
         }
         let args = tokio::task::spawn_blocking(move || connections::resolve(args)).await??;
         match &args.command {
-            None => serve(&args).await,
+            None => unreachable!("missing command handled above"),
+            Some(Command::Serve) => serve(&args).await,
             Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
             Some(Command::Lock) => show_lock(&args).await,
             Some(Command::Unlock) => unlock(&args).await,
@@ -92,7 +93,7 @@ async fn main() -> ExitCode {
             }
         }
     };
-    let result = if is_command {
+    let result = if is_maintenance {
         tokio::select! {
             result = operation => result,
             signal = tokio::signal::ctrl_c() => match signal {
@@ -137,7 +138,7 @@ async fn connect(args: &Args) -> Result<Storage, Error> {
     args.connection.validate()?;
     let container = args.connection.connect().await?;
     container.check_access().await?;
-    if cli::interactive() && args.command.is_some() {
+    if cli::interactive() && !matches!(args.command, Some(Command::Serve)) {
         let connection = args.connection.clone();
         if let Err(error) =
             tokio::task::spawn_blocking(move || connections::remember(&connection)).await?

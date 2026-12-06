@@ -119,6 +119,7 @@ impl Fixture {
         drop(socket);
         let mut child = self
             .command()
+            .arg("serve")
             .env("RREPO_LISTEN", address.to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

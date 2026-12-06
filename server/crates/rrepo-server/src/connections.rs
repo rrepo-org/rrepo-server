@@ -46,7 +46,7 @@ pub(crate) fn resolve(mut args: Args) -> Result<Args, Error> {
         || args.connection.bucket.is_none()
         || (args.connection.storage == Some(Provider::Azure)
             && args.connection.azure_storage_account.is_none());
-    if !missing || !cli::interactive() || args.command.is_none() {
+    if !missing || !cli::interactive() || matches!(args.command, Some(crate::cli::Command::Serve)) {
         args.connection.validate()?;
         return Ok(args);
     }

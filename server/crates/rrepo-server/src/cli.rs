@@ -56,6 +56,8 @@ pub(crate) struct Connection {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Start the read-only HTTP server.
+    Serve,
     /// Upload source and binary archives, inferring each artifact's target.
     Upload(UploadArgs),
     /// Delete a package version, or select multiple versions interactively, across all targets.
