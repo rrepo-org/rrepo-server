@@ -2,12 +2,16 @@ use std::io::ErrorKind;
 
 use rrepo_server::repository;
 
-use super::interruptible;
+use super::{
+    interruptible,
+    progress::{Operation, Progress},
+};
 use crate::{
     Error,
     cli::{DeleteArgs, interactive},
     connection::{connect, resolve},
 };
+use rrepo_server::repository::progress::Observer;
 
 pub(crate) async fn run(args: DeleteArgs) -> Result<(), Error> {
     if interactive() {
@@ -28,13 +32,15 @@ pub(crate) async fn run(args: DeleteArgs) -> Result<(), Error> {
                 }
                 tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
                     cliclack::log::info("Type to filter · Space to select")?;
-                    let mut select = cliclack::multiselect("Delete versions (source + binaries)")
-                        .filter_mode()
-                        .max_rows(10);
-                    for (package, version) in choices {
-                        let label = format!("{package} {version}");
-                        select = select.item((package, version), label, "");
-                    }
+                    let mut select = choices.into_iter().fold(
+                        cliclack::multiselect("Delete versions (source + binaries)")
+                            .filter_mode()
+                            .max_rows(10),
+                        |select, (package, version)| {
+                            let label = format!("{package} {version}");
+                            select.item((package, version), label, "")
+                        },
+                    );
                     select.interact()
                 })
                 .await??
@@ -46,17 +52,18 @@ pub(crate) async fn run(args: DeleteArgs) -> Result<(), Error> {
             }
         };
         if interactive() {
-            progress = Some(cliclack::progress_bar(1));
+            progress = Some(Progress::new(Operation::Delete));
         }
-        let progress = progress.as_ref();
-        if let Some(progress) = progress {
-            progress.start("Waiting for repository writer lock");
-        }
-        Ok(repository::delete::delete(&storage_client, &packages, progress).await?)
+        let reporter = progress.as_ref().map(|progress| progress as &dyn Observer);
+        Ok(repository::delete::delete(&storage_client, &packages, reporter).await?)
     })
     .await;
     if let Some(progress) = &progress {
-        progress.clear();
+        match &result {
+            Ok(_) => progress.group.stop(),
+            Err(Error::Cancelled) => progress.group.cancel(),
+            Err(_) => progress.group.error("Deletion stopped"),
+        }
     }
     match result {
         Ok(count) => {

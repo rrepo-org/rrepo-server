@@ -1,5 +1,6 @@
 pub(crate) mod delete;
 pub(crate) mod lock;
+mod progress;
 pub(crate) mod rebuild;
 pub(crate) mod serve;
 pub(crate) mod unlock;

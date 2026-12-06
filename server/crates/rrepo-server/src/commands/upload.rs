@@ -8,12 +8,16 @@ use rrepo_server::repository::{
     upload::{ArtifactKind, RequestedTarget, Upload},
 };
 
-use super::interruptible;
+use super::{
+    interruptible,
+    progress::{Operation, Progress},
+};
 use crate::{
     Error,
     cli::{UploadArgs, UploadOptions, interactive},
     connection::{connect, resolve},
 };
+use rrepo_server::repository::progress::Observer;
 
 pub(crate) async fn run(args: UploadArgs) -> Result<(), Error> {
     if interactive() {
@@ -25,27 +29,19 @@ pub(crate) async fn run(args: UploadArgs) -> Result<(), Error> {
             tokio::task::spawn_blocking(move || resolve(args.client.repository)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(args.options)).await??;
         if interactive() {
-            progress = Some(cliclack::multi_progress("Upload"));
+            progress = Some(Progress::new(Operation::Upload));
         }
-        let progress = progress.as_ref();
-        let connecting = progress.map(|group| {
-            let bar = group.add(cliclack::spinner());
-            bar.start("Connecting to repository");
-            bar
-        });
         let storage_client = connect(repository_config, args.client.storage_concurrency).await?;
-        if let Some(bar) = connecting {
-            bar.clear();
-        }
+        let reporter = progress.as_ref().map(|progress| progress as &dyn Observer);
 
-        Ok(repository::upload::upload(&storage_client, &inputs, force, progress).await?)
+        Ok(repository::upload::upload(&storage_client, &inputs, force, reporter).await?)
     })
     .await;
     if let Some(progress) = &progress {
         match &result {
-            Ok(_) => progress.stop(),
-            Err(Error::Cancelled) => progress.cancel(),
-            Err(_) => progress.error("Upload stopped"),
+            Ok(_) => progress.group.stop(),
+            Err(Error::Cancelled) => progress.group.cancel(),
+            Err(_) => progress.group.error("Upload stopped"),
         }
     }
     match result {
@@ -81,16 +77,18 @@ fn prepare(options: UploadOptions) -> Result<(Vec<Upload>, bool), Error> {
         Some(path) => (vec![path], options.force),
         None => select_files(options.force)?,
     };
-    let mut inputs = Vec::new();
-    for path in paths {
-        let requested = RequestedTarget {
-            kind: options.kind,
-            platform: options.platform.clone(),
-            linux_distro: options.linux_distro.clone(),
-            r_series: options.r_series.clone(),
-        };
-        inputs.push(prepare_file(&path, requested)?);
-    }
+    let inputs = paths
+        .into_iter()
+        .map(|path| {
+            let requested = RequestedTarget {
+                kind: options.kind,
+                platform: options.platform.clone(),
+                linux_distro: options.linux_distro.clone(),
+                r_series: options.r_series.clone(),
+            };
+            prepare_file(&path, requested)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((inputs, force))
 }
 
@@ -109,13 +107,15 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
         ));
     }
     cliclack::log::info("Type to filter · Space to select")?;
-    let mut picker = cliclack::multiselect("Archives to upload")
-        .filter_mode()
-        .max_rows(10);
-    for path in candidates {
-        let label = path.display().to_string();
-        picker = picker.item(path, label, "");
-    }
+    let mut picker = candidates.into_iter().fold(
+        cliclack::multiselect("Archives to upload")
+            .filter_mode()
+            .max_rows(10),
+        |picker, path| {
+            let label = path.display().to_string();
+            picker.item(path, label, "")
+        },
+    );
     let paths = picker.interact()?;
     if !force {
         force = cliclack::confirm("Replace existing archives?")

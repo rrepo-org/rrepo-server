@@ -9,7 +9,9 @@ The Rust workspace lives in `server/`. It currently contains:
 
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
 owns argument parsing, logging setup, dispatch, and error reporting. Each handler
-in `commands/` owns its connection prompts, form lifecycle, and progress cleanup;
+in `commands/` owns its connection prompts, form lifecycle, and progress cleanup.
+`commands/progress.rs` renders native Cliclack progress from repository events;
+repository and storage operations do not depend on terminal widgets.
 `connection.rs` holds complete Azure/S3 repository settings, the shared connection
 form, and private TOML history handling. Saved settings deserialize independently
 of Clap arguments. `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
@@ -256,15 +258,19 @@ that target’s indexes are written. Versions use R's numeric equality, so `1.0`
 index entries retain the version spelling and filename from the archive path.
 Full rebuilding validates and writes each changed DESCRIPTION individually,
 preserving unchanged sidecars. It does not buffer all repaired descriptions.
-One bounded queue processes archives across all targets. As soon as a target’s
-records are complete, its index publication takes the next available slot in the
-same budget. On failure, no new jobs start; active archive and index jobs drain
-before returning, so writes cannot outlive lock release. Completed repairs and
+Concurrent target workflows await their own archive batches, then publish their
+indexes. Archive work suspends on one shared semaphore, sized from the configured
+concurrency; the client separately bounds all storage I/O using the same setting.
+A target never holds an archive permit while waiting for its batch or publishing
+indexes. On failure, semaphore closure stops admission, and all admitted archive
+and index work drains before returning, so writes cannot outlive lock release. Completed repairs and
 published targets remain. Targets with incomplete records keep their previous
-indexes; a failed index write can leave a partial update and retains the writer lock. Index records are assembled in memory per
-target, in deterministic inventory order.
-Full rebuild lists and groups archive metadata once instead of listing each target
-again, including existing empty index targets.
+indexes; a failed index write can leave a partial update and retains the writer
+lock. Index records are assembled in memory per target, in deterministic inventory
+order.
+Full rebuild lists package and index prefixes concurrently, then groups archive
+metadata once, including existing empty index targets. Targeted refresh also
+overlaps its listings within the storage limit.
 
 Up to the configured number of archives are processed at once (eight by default,
 up to 256 MiB compressed per archive), reading up to 512 MiB of expanded tar data
@@ -355,14 +361,16 @@ are resolved before any publication. An explicit file with missing metadata also
 prompts when stdin and stderr are terminals. Noninteractive commands report
 missing information through miette instead of waiting for input.
 
-Interactive uploads and rebuilds use native Cliclack multiprogress. Each archive
+Interactive uploads, rebuilds, and deletions use native Cliclack multiprogress. Each archive
 has one line whose status changes as it is processed. Full rebuilds
 show measured download bytes, then switch the same line to a spinner for
 extraction, DESCRIPTION comparison, and optional replacement. Uploads use one
 spinner through extraction, validation, archive upload, and DESCRIPTION saving.
 Each target has an index-publication bar, and rebuild
 also reports overall archive/index completion through lock release. Group timers
-start after input prompts. Delete retains its archive-count progress bar. Commands
+start after input prompts. Delete shows each archive and DESCRIPTION removal on
+one changing line, with target index bars and overall completion. Deletions
+remain sequential. Commands
 finish their progress groups and close the form on success, error, or cancellation.
 Noninteractive runs retain plain logs; set `RUST_LOG` explicitly when you need
 diagnostic logs in a terminal.

@@ -1,16 +1,20 @@
 //! Index reconstruction from authoritative archive objects and saved descriptions.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
-use cliclack::{MultiProgress, ProgressBar};
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{StreamExt, TryStreamExt, future::join_all, stream};
 use r_packages::PackageRecord;
+use tokio::sync::Semaphore;
 
 use super::{
     Error, index, invalid,
     layout::{Artifact, IndexFormat, Target},
     lock::WriteLock,
     metadata,
+    progress::{ArtifactStage, Event, IndexStage, Phase, Reporter, report},
 };
 use crate::storage::{self, StorageClient};
 
@@ -29,12 +33,12 @@ pub(super) async fn inventory(
     storage_client: &StorageClient,
     target: &Target,
 ) -> Result<Vec<Artifact>, Error> {
-    let mut keys = storage_client
+    storage_client
         .list_keys(&format!("packages/{}/", target.directory()))
-        .await?;
-    keys.sort_unstable();
-    keys.dedup();
-    keys.iter()
+        .await?
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .iter()
         .filter(|key| is_archive(key))
         .map(|key| Artifact::parse(key))
         .collect()
@@ -43,72 +47,74 @@ pub(super) async fn inventory(
 async fn inventory_all(
     storage_client: &StorageClient,
 ) -> Result<BTreeMap<Target, Vec<Artifact>>, Error> {
-    let mut targets = BTreeMap::from([(Target::Source, Vec::new())]);
-    let mut keys = storage_client.list_keys("packages/").await?;
-    keys.sort_unstable();
-    keys.dedup();
-    for key in keys {
-        if is_archive(&key) {
-            let artifact = Artifact::parse(&key)?;
-            targets
-                .entry(artifact.target.clone())
-                .or_default()
-                .push(artifact);
-        }
-    }
-    // Refresh empty targets whose last archive was removed out of band.
-    for key in storage_client.list_keys("indexes/").await? {
-        if let Some(directory) = key.strip_prefix("indexes/").and_then(|key| {
-            key.strip_suffix("/PACKAGES")
-                .or_else(|| key.strip_suffix("/PACKAGES.gz"))
-        }) && let Some(target) = Target::parse_directory(directory)
-        {
+    let (packages, indexes) = tokio::try_join!(
+        storage_client.list_keys("packages/"),
+        storage_client.list_keys("indexes/"),
+    )?;
+    let targets = packages
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .iter()
+        .filter(|key| is_archive(key))
+        .map(|key| Artifact::parse(key))
+        .try_fold(
+            BTreeMap::from([(Target::Source, Vec::new())]),
+            |mut targets, artifact| {
+                let artifact = artifact?;
+                targets
+                    .entry(artifact.target.clone())
+                    .or_default()
+                    .push(artifact);
+                Ok::<_, Error>(targets)
+            },
+        )?;
+    // Existing indexes also identify targets whose last archive was removed.
+    Ok(indexes
+        .iter()
+        .filter_map(|key| {
+            let directory = key.strip_prefix("indexes/")?;
+            let directory = directory
+                .strip_suffix("/PACKAGES")
+                .or_else(|| directory.strip_suffix("/PACKAGES.gz"))?;
+            Target::parse_directory(directory)
+        })
+        .fold(targets, |mut targets, target| {
             targets.entry(target).or_default();
-        }
-    }
-    Ok(targets)
+            targets
+        }))
 }
 
-/// Rebuilds all indexes with bounded concurrent archive processing.
-/// Full rebuilds validate and publish each description within its archive job.
+/// Rebuilds all indexes; full rebuilds also validate and repair descriptions.
 ///
 /// # Errors
-/// Reports metadata and storage failures. Failed writes or cancellation retain the writer lock.
+/// Failed writes or cancellation retain the writer lock. Active work drains on error.
 pub async fn rebuild(
     storage_client: &StorageClient,
     full: bool,
-    progress: Option<&MultiProgress>,
+    progress: Reporter<'_>,
 ) -> Result<usize, Error> {
-    let overall = progress.map(|group| {
-        let bar = group.add(cliclack::progress_bar(1));
-        bar.start("Waiting for writer lock");
-        bar
-    });
+    report(progress, Event::Phase(Phase::WaitingForLock));
     let lock = WriteLock::acquire(storage_client).await?;
     let result = async {
-        if let Some(bar) = &overall {
-            bar.set_message("Scanning repository");
-        }
+        report(progress, Event::Phase(Phase::Scanning));
         let inventory = inventory_all(storage_client).await?;
-        let count = inventory.values().map(Vec::len).sum::<usize>();
-        if let Some(bar) = &overall {
-            bar.set_length((count + inventory.len() * 2 + 1) as u64);
-            bar.set_message("Rebuilding indexes");
-        }
-        refresh_inventory(storage_client, inventory, full, progress, overall.as_ref()).await?;
+        let count = inventory.values().map(Vec::len).sum();
+        report(
+            progress,
+            Event::Inventory {
+                archives: count,
+                indexes: inventory.len(),
+            },
+        );
+        refresh_inventory(storage_client, inventory, full, progress).await?;
         Ok(count)
     }
     .await;
     match result {
         Ok(count) => {
-            if let Some(bar) = &overall {
-                bar.set_message("Releasing writer lock");
-            }
+            report(progress, Event::Phase(Phase::ReleasingLock));
             lock.release(storage_client).await?;
-            if let Some(bar) = &overall {
-                bar.inc(1);
-                bar.stop("Rebuild finished");
-            }
+            report(progress, Event::Completed);
             Ok(count)
         }
         Err(error) => {
@@ -122,134 +128,64 @@ pub async fn rebuild(
     }
 }
 
-/// Refreshes only affected targets. Caller already owns the writer lock.
+/// Refreshes affected targets under the caller's writer lock.
 pub(super) async fn refresh(
     storage_client: &StorageClient,
     targets: &BTreeSet<Target>,
-    progress: Option<&MultiProgress>,
+    progress: Reporter<'_>,
 ) -> Result<usize, Error> {
-    let mut selected = BTreeMap::new();
-    for target in targets {
-        selected.insert(target.clone(), inventory(storage_client, target).await?);
-    }
+    let selected = stream::iter(targets.iter().map(|target| async move {
+        Ok::<_, Error>((target.clone(), inventory(storage_client, target).await?))
+    }))
+    .buffer_unordered(storage_client.concurrency())
+    .try_collect::<BTreeMap<_, _>>()
+    .await?;
     let count = selected.values().map(Vec::len).sum();
-    refresh_inventory(storage_client, selected, false, progress, None).await?;
+    refresh_inventory(storage_client, selected, false, progress).await?;
     Ok(count)
-}
-
-enum Job {
-    Archive {
-        artifact: Artifact,
-        position: usize,
-    },
-    Index {
-        target: Target,
-        records: Vec<PackageRecord>,
-    },
-}
-
-struct TargetRecords {
-    expected: usize,
-    records: BTreeMap<usize, PackageRecord>,
 }
 
 async fn refresh_inventory(
     storage_client: &StorageClient,
     inventory: BTreeMap<Target, Vec<Artifact>>,
     full: bool,
-    progress: Option<&MultiProgress>,
-    overall: Option<&ProgressBar>,
+    progress: Reporter<'_>,
 ) -> Result<(), Error> {
-    let mut pending = VecDeque::new();
-    let mut targets = BTreeMap::new();
-    for (target, artifacts) in inventory {
-        if artifacts.is_empty() {
-            pending.push_back(Job::Index {
-                target,
-                records: Vec::new(),
-            });
-        } else {
-            targets.insert(
-                target,
-                TargetRecords {
-                    expected: artifacts.len(),
-                    records: BTreeMap::new(),
-                },
-            );
-            pending.extend(
-                artifacts
-                    .into_iter()
-                    .enumerate()
-                    .map(|(position, artifact)| Job::Archive { artifact, position }),
-            );
-        }
-    }
-    let mut jobs = FuturesUnordered::new();
-    for _ in 0..storage_client.concurrency() {
-        if let Some(job) = pending.pop_front() {
-            jobs.push(run_job(storage_client, job, full, progress, overall));
-        }
-    }
-    let mut failure = None;
-    let mut publication_failed = false;
-    while let Some(result) = jobs.next().await {
-        match result {
-            Ok(Some((target, position, record))) if failure.is_none() => {
-                let state = targets
-                    .get_mut(&target)
-                    .expect("archive target is inventoried");
-                state.records.insert(position, record);
-                if state.records.len() == state.expected {
-                    let state = targets.remove(&target).expect("completed target exists");
-                    // Publish ready targets without waiting for unrelated archives.
-                    // Inventory order makes output independent of completion order.
-                    pending.push_front(Job::Index {
-                        target,
-                        records: state.records.into_values().collect(),
-                    });
+    // Separate from the client's I/O permits: archive jobs call storage internally.
+    let permits = Semaphore::new(storage_client.concurrency());
+    let failures = RefCell::new(Vec::new());
+    join_all(inventory.iter().map(|(target, artifacts)| async {
+        // join_all preserves inventory order and drains every admitted job.
+        let records = join_all(artifacts.iter().map(|artifact| async {
+            let _permit = permits.acquire().await.ok()?;
+            match record(storage_client, artifact, full, progress).await {
+                Ok(record) => Some(record),
+                Err(error) => {
+                    permits.close();
+                    failures.borrow_mut().push(error);
+                    None
                 }
             }
-            Ok(_) => {}
-            Err(error) => {
-                publication_failed |= matches!(&error, Error::Publish(_));
-                failure.get_or_insert(error);
-            }
-        }
-        // Index writes use the same job budget. After a failure, drain active
-        // archive and index jobs without starting any remaining work.
-        if failure.is_none()
-            && let Some(job) = pending.pop_front()
+        }))
+        .await
+        .into_iter()
+        .collect::<Option<Vec<_>>>();
+        if let Some(records) = records.filter(|_| !permits.is_closed())
+            && let Err(error) = publish_index(storage_client, target, records, progress).await
         {
-            jobs.push(run_job(storage_client, job, full, progress, overall));
+            permits.close();
+            failures.borrow_mut().push(error);
         }
-    }
-    match failure {
+    }))
+    .await;
+    let failures = failures.into_inner();
+    let publication_failed = failures
+        .iter()
+        .any(|error| matches!(error, Error::Publish(_)));
+    match failures.into_iter().next() {
         Some(error) if publication_failed => Err(Error::Incomplete(Box::new(error))),
         Some(error) => Err(error),
         None => Ok(()),
-    }
-}
-
-/// Archive jobs produce a record; index jobs only publish their completed target.
-async fn run_job(
-    storage_client: &StorageClient,
-    job: Job,
-    full: bool,
-    progress: Option<&MultiProgress>,
-    overall: Option<&ProgressBar>,
-) -> Result<Option<(Target, usize, PackageRecord)>, Error> {
-    match job {
-        Job::Archive { artifact, position } => {
-            let result = record(storage_client, &artifact, full, progress).await;
-            if let Some(bar) = overall {
-                bar.inc(1);
-            }
-            result.map(|record| Some((artifact.target, position, record)))
-        }
-        Job::Index { target, records } => {
-            publish_index(storage_client, &target, records, progress, overall).await?;
-            Ok(None)
-        }
     }
 }
 
@@ -257,78 +193,100 @@ async fn publish_index(
     storage_client: &StorageClient,
     target: &Target,
     records: Vec<PackageRecord>,
-    progress: Option<&MultiProgress>,
-    overall: Option<&ProgressBar>,
+    progress: Reporter<'_>,
 ) -> Result<(), Error> {
-    let (text, compressed) = index::render(records)?;
-    let publication = progress.map(|group| {
-        let bar = group.add(cliclack::progress_bar(2));
-        bar.start(format!("Indexes · {}", target.directory()));
-        bar
-    });
-    for (format, bytes, content_type) in [
-        (IndexFormat::Gzip, compressed, "application/gzip"),
-        (
-            IndexFormat::Plain,
-            text.into_bytes(),
-            "text/plain; charset=utf-8",
-        ),
-    ] {
-        if let Some(bar) = &publication {
-            bar.set_message(format!("Saving · {}", target.index_key(format)));
-        }
-        storage_client
-            .write(&target.index_key(format), bytes, content_type)
-            .await
-            .map_err(Error::Publish)?;
-        if let Some(bar) = &publication {
-            bar.inc(1);
-        }
-        if let Some(bar) = overall {
-            bar.inc(1);
-        }
+    let target_label = target.directory();
+    let result = async {
+        let (text, compressed) = index::render(records)?;
+        let target_label = &target_label;
+        stream::iter([
+            (
+                IndexFormat::Gzip,
+                IndexStage::Gzip,
+                compressed,
+                "application/gzip",
+            ),
+            (
+                IndexFormat::Plain,
+                IndexStage::Plain,
+                text.into_bytes(),
+                "text/plain; charset=utf-8",
+            ),
+        ])
+        .map(Ok::<_, Error>)
+        .try_for_each(|(format, stage, bytes, content_type)| async move {
+            report(
+                progress,
+                Event::Index {
+                    target: target_label,
+                    stage,
+                },
+            );
+            storage_client
+                .write(&target.index_key(format), bytes, content_type)
+                .await
+                .map_err(Error::Publish)
+        })
+        .await
     }
-    if let Some(bar) = publication {
-        bar.stop(format!("Indexes updated · {}", target.directory()));
-    }
-    Ok(())
+    .await;
+    report(
+        progress,
+        Event::Index {
+            target: &target_label,
+            stage: if result.is_ok() {
+                IndexStage::Published
+            } else {
+                IndexStage::Failed
+            },
+        },
+    );
+    result
 }
 
 async fn record(
     storage_client: &StorageClient,
     artifact: &Artifact,
     full: bool,
-    progress: Option<&MultiProgress>,
+    progress: Reporter<'_>,
 ) -> Result<PackageRecord, Error> {
-    let progress = progress
-        .filter(|_| full)
-        .map(|group| group.add(cliclack::progress_bar(0).with_download_template()));
+    let path = artifact.repository_path();
+    // Target refresh after upload/delete need not display another artifact row.
+    let artifact_progress = progress.filter(|_| full);
     let result = async {
         let key = artifact.description_key();
-        let bytes = description(storage_client, artifact, full, progress.as_ref()).await?;
+        let bytes = description(storage_client, artifact, full, artifact_progress).await?;
         let description = metadata::parse(&bytes, &key)?;
         let record = index::record(artifact, &description)?;
         let repaired =
-            full && repair_description(storage_client, artifact, bytes, progress.as_ref()).await?;
+            full && repair_description(storage_client, artifact, bytes, artifact_progress).await?;
         Ok::<_, Error>((record, repaired))
     }
     .await;
+    report(progress, Event::RecordProcessed);
     match result {
         Ok((record, repaired)) => {
-            if let Some(bar) = progress {
-                let status = if repaired {
-                    "Updated DESCRIPTION"
-                } else {
-                    "Verified"
-                };
-                bar.stop(format!("{status} · {}", artifact.repository_path()));
-            }
+            report(
+                artifact_progress,
+                Event::Artifact {
+                    path: &path,
+                    stage: if repaired {
+                        ArtifactStage::Repaired
+                    } else {
+                        ArtifactStage::Verified
+                    },
+                },
+            );
             Ok(record)
         }
         Err(error) => {
-            if let Some(bar) = progress {
-                bar.error(format!("Failed · {}", artifact.repository_path()));
-            }
+            report(
+                artifact_progress,
+                Event::Artifact {
+                    path: &path,
+                    stage: ArtifactStage::Failed,
+                },
+            );
             Err(error)
         }
     }
@@ -338,15 +296,17 @@ async fn repair_description(
     storage_client: &StorageClient,
     artifact: &Artifact,
     bytes: Vec<u8>,
-    progress: Option<&ProgressBar>,
+    progress: Reporter<'_>,
 ) -> Result<bool, Error> {
     let key = artifact.description_key();
-    if let Some(bar) = progress {
-        bar.set_message(format!(
-            "Checking DESCRIPTION · {}",
-            artifact.repository_path()
-        ));
-    }
+    let path = artifact.repository_path();
+    report(
+        progress,
+        Event::Artifact {
+            path: &path,
+            stage: ArtifactStage::CheckingDescription,
+        },
+    );
     let unchanged = match storage_client.read_bounded(&key, MAX_DESCRIPTION).await {
         Ok(saved) => saved == bytes,
         Err(storage::ReadError::Storage(error)) if error.is_not_found() => false,
@@ -354,12 +314,13 @@ async fn repair_description(
         Err(error) => return Err(error.into()),
     };
     if !unchanged {
-        if let Some(bar) = progress {
-            bar.set_message(format!(
-                "Saving DESCRIPTION · {}",
-                artifact.repository_path()
-            ));
-        }
+        report(
+            progress,
+            Event::Artifact {
+                path: &path,
+                stage: ArtifactStage::SavingDescription,
+            },
+        );
         storage_client
             .write(&key, bytes, "text/plain; charset=utf-8")
             .await
@@ -372,28 +333,44 @@ async fn description(
     storage_client: &StorageClient,
     artifact: &Artifact,
     full: bool,
-    progress: Option<&ProgressBar>,
+    progress: Reporter<'_>,
 ) -> Result<Vec<u8>, Error> {
     if full {
         let key = artifact.archive_key();
-        if let Some(bar) = progress {
-            bar.start(format!("Downloading · {}", artifact.repository_path()));
-        }
+        let path = artifact.repository_path();
+        report(
+            progress,
+            Event::Artifact {
+                path: &path,
+                stage: ArtifactStage::Downloading,
+            },
+        );
+        let download = |received, total| {
+            report(
+                progress,
+                Event::Download {
+                    path: &path,
+                    received,
+                    total,
+                },
+            );
+        };
         let archive = storage_client
-            .read_bounded_with_progress(&key, MAX_ARCHIVE, progress)
+            .read_bounded_with_progress(&key, MAX_ARCHIVE, Some(&download))
             .await?;
-        if let Some(bar) = progress {
-            bar.clone().with_spinner_template().start(format!(
-                "Extracting DESCRIPTION · {}",
-                artifact.repository_path()
-            ));
-        }
+        report(
+            progress,
+            Event::Artifact {
+                path: &path,
+                stage: ArtifactStage::Extracting,
+            },
+        );
         let package = artifact.package().to_owned();
-        let description =
-            tokio::task::spawn_blocking(move || r_archive::package_description(&archive, &package))
-                .await?
-                .map_err(|error| invalid(&key, error))?;
-        return Ok(description);
+        return tokio::task::spawn_blocking(move || {
+            r_archive::package_description(&archive, &package)
+        })
+        .await?
+        .map_err(|error| invalid(&key, error));
     }
     let key = artifact.description_key();
     storage_client

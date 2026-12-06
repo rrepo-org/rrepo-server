@@ -207,7 +207,7 @@ impl StorageClient {
         &self,
         key: &str,
         limit: u64,
-        progress: Option<&cliclack::ProgressBar>,
+        progress: Option<&dyn Fn(u64, u64)>,
     ) -> Result<Vec<u8>, ReadError> {
         let properties = self.properties(key).await?;
         if properties.content_length > limit {
@@ -216,7 +216,7 @@ impl StorageClient {
             });
         }
         if let Some(progress) = progress {
-            progress.set_length(properties.content_length);
+            progress(0, properties.content_length);
         }
         let mut bytes = Vec::new();
         if properties.content_length == 0 {
@@ -231,7 +231,7 @@ impl StorageClient {
             }
             bytes.extend_from_slice(&part);
             if let Some(progress) = progress {
-                progress.inc(part.len() as u64);
+                progress(bytes.len() as u64, properties.content_length);
             }
         }
         Ok(bytes)

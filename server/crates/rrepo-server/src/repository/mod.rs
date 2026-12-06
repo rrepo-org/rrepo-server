@@ -6,6 +6,7 @@ mod index;
 mod layout;
 pub mod lock;
 mod metadata;
+pub mod progress;
 mod rebuild;
 pub mod upload;
 
