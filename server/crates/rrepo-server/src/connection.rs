@@ -8,39 +8,47 @@ use std::{
 use clap::ValueEnum;
 use directories::ProjectDirs;
 use rrepo_server::storage::{self, Storage};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use url::Url;
 
 use crate::{Error, cli::interactive};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Provider {
     Azure,
     S3,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "storage",
-    rename_all = "lowercase",
-    try_from = "SavedRepository"
-)]
+#[serde(tag = "storage", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum RepositoryConfig {
     Azure {
-        #[serde(rename = "azure-storage-account")]
+        #[serde(
+            rename = "azure-storage-account",
+            deserialize_with = "deserialize_account"
+        )]
         account: String,
+        #[serde(deserialize_with = "deserialize_bucket")]
         bucket: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "deserialize_endpoint",
+            skip_serializing_if = "Option::is_none"
+        )]
         endpoint: Option<Url>,
         #[serde(rename = "azure-ca-cert", skip_serializing_if = "Option::is_none")]
         ca_cert: Option<PathBuf>,
     },
     S3 {
+        #[serde(deserialize_with = "deserialize_bucket")]
         bucket: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "deserialize_endpoint",
+            skip_serializing_if = "Option::is_none"
+        )]
         endpoint: Option<Url>,
-        #[serde(rename = "s3-force-path-style")]
+        #[serde(default, rename = "s3-force-path-style")]
         force_path_style: bool,
     },
 }
@@ -123,56 +131,21 @@ pub(crate) fn parse_endpoint(value: &str) -> Result<Url, ConfigError> {
     Ok(endpoint)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct SavedRepository {
-    storage: Provider,
-    bucket: String,
-    endpoint: Option<Url>,
-    azure_storage_account: Option<String>,
-    azure_ca_cert: Option<PathBuf>,
-    // Older history files included this default even for Azure connections.
-    #[serde(default)]
-    s3_force_path_style: bool,
+fn deserialize_account<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    parse_account(&String::deserialize(deserializer)?).map_err(D::Error::custom)
 }
 
-impl TryFrom<SavedRepository> for RepositoryConfig {
-    type Error = ConfigError;
+fn deserialize_bucket<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    parse_bucket(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+}
 
-    fn try_from(saved: SavedRepository) -> Result<Self, Self::Error> {
-        let bucket = parse_bucket(&saved.bucket)?;
-        let endpoint = saved
-            .endpoint
-            .as_ref()
-            .map(|url| parse_endpoint(url.as_str()))
-            .transpose()?;
-        match saved.storage {
-            Provider::Azure => {
-                if saved.s3_force_path_style {
-                    return Err(ConfigError("s3-force-path-style requires S3"));
-                }
-                let account = saved
-                    .azure_storage_account
-                    .ok_or(ConfigError("Azure requires azure-storage-account"))?;
-                Ok(Self::Azure {
-                    account: parse_account(&account)?,
-                    bucket,
-                    endpoint,
-                    ca_cert: saved.azure_ca_cert,
-                })
-            }
-            Provider::S3 => {
-                if saved.azure_storage_account.is_some() || saved.azure_ca_cert.is_some() {
-                    return Err(ConfigError("Azure settings require storage = azure"));
-                }
-                Ok(Self::S3 {
-                    bucket,
-                    endpoint,
-                    force_path_style: saved.s3_force_path_style,
-                })
-            }
-        }
-    }
+fn deserialize_endpoint<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Url>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|value| parse_endpoint(&value))
+        .transpose()
+        .map_err(D::Error::custom)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -370,7 +343,6 @@ bucket = "packages"
 azure-storage-account = "example"
 endpoint = "https://example.test/account"
 azure-ca-cert = "/certs/ca.pem"
-s3-force-path-style = false
 
 [[connections]]
 storage = "s3"
@@ -403,6 +375,7 @@ s3-force-path-style = true
         assert!(read(&path).unwrap().connections.is_empty());
         for text in [
             "not valid TOML",
+            "[[connections]]\nstorage = 'azure'\nbucket = 'packages'\nazure-storage-account = 'example'\ns3-force-path-style = false",
             "[[connections]]\nstorage = 'azure'\nbucket = 'packages'\nazure-storage-account = 'INVALID'",
             "[[connections]]\nstorage = 'azure'\nbucket = 'packages'\nazure-storage-account = 'example'\ns3-force-path-style = true",
             "[[connections]]\nstorage = 's3'\nbucket = 'packages'\nazure-storage-account = 'example'",
