@@ -11,15 +11,28 @@ use crate::{
     connect,
 };
 
-pub(crate) async fn upload(args: &Args, options: UploadArgs) -> Result<(), Error> {
+pub(crate) async fn upload(
+    args: &Args,
+    options: UploadArgs,
+    progress: Option<&cliclack::ProgressBar>,
+) -> Result<(), Error> {
     args.connection.validate()?;
     let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
+    if let Some(progress) = progress {
+        progress.start("Connecting to repository");
+    }
     let storage = connect(args).await?;
-    let count = repository::upload::upload(&storage, &inputs, force).await?;
-    tracing::info!(
-        packages = count,
-        "upload complete; affected indexes rebuilt"
-    );
+    let count = repository::upload::upload(&storage, &inputs, force, progress).await?;
+    if let Some(progress) = progress {
+        progress.stop(format!(
+            "Archives uploaded: {count}; affected indexes rebuilt."
+        ));
+    } else {
+        tracing::info!(
+            packages = count,
+            "upload complete; affected indexes rebuilt"
+        );
+    }
     Ok(())
 }
 
@@ -47,7 +60,6 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
             "upload requires one local archive, or a terminal to select files".into(),
         ));
     }
-    cliclack::intro("Upload packages")?;
     let mut candidates = Vec::new();
     discover_archives(Path::new("."), &mut candidates)?;
     candidates.sort();

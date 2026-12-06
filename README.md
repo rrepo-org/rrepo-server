@@ -315,6 +315,12 @@ separately for each file; answers do not carry over to another archive. All file
 are resolved before any publication. An explicit file with missing metadata also
 prompts when stdin and stderr are terminals. Noninteractive commands report
 missing information through miette instead of waiting for input.
+
+Interactive uploads and deletes show native Cliclack progress and close the form
+after completion. Progress advances after each archive and includes the final
+index rebuild and lock release. Noninteractive runs retain plain logs; set
+`RUST_LOG` explicitly when you need diagnostic logs in a terminal.
+
 For Docker, mount local archives and use container paths; interactive forms also
 require `docker run -it`.
 

@@ -51,7 +51,6 @@ pub(crate) fn resolve(mut args: Args) -> Result<Args, Error> {
         return Ok(args);
     }
 
-    cliclack::intro("Repository connection")?;
     // Explicit flags and environment values never pick up fields from a recent connection.
     if args.connection == Connection::default() {
         let history = read(&path()?)?;

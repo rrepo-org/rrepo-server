@@ -41,23 +41,45 @@ enum Error {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
+    let interactive = cli::interactive() && args.command.is_some();
+    let progress = (interactive
+        && matches!(
+            args.command,
+            Some(Command::Upload(_) | Command::Delete { .. })
+        ))
+    .then(|| cliclack::progress_bar(1));
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "rrepo_server=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                if progress.is_some() {
+                    "warn"
+                } else {
+                    "rrepo_server=info"
+                }
+                .into()
+            }),
         )
         .init();
     let is_command = args.command.is_some();
-    let operation = async move {
+    let operation = async {
+        if interactive {
+            cliclack::intro(match &args.command {
+                Some(Command::Upload(_)) => "Upload packages",
+                Some(Command::Delete { .. }) => "Delete package versions",
+                _ => "Repository maintenance",
+            })?;
+        }
         let args = tokio::task::spawn_blocking(move || connections::resolve(args)).await??;
         match &args.command {
             None => serve(&args).await,
             Some(Command::Rebuild { full }) => rebuild(&args, *full).await,
             Some(Command::Lock) => show_lock(&args).await,
             Some(Command::Unlock) => unlock(&args).await,
-            Some(Command::Upload(options)) => upload::upload(&args, options.clone()).await,
+            Some(Command::Upload(options)) => {
+                upload::upload(&args, options.clone(), progress.as_ref()).await
+            }
             Some(Command::Delete { package, version }) => {
-                delete::delete(&args, package.clone(), version.clone()).await
+                delete::delete(&args, package.clone(), version.clone(), progress.as_ref()).await
             }
         }
     };
@@ -73,9 +95,30 @@ async fn main() -> ExitCode {
         operation.await
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if interactive {
+                let _ = cliclack::outro("Done.");
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
-            eprintln!("{:?}", miette::Report::new(error));
+            if let Some(progress) = &progress {
+                progress.clear();
+            }
+            let prompt_cancelled = matches!(
+                &error, Error::Io(error) if error.kind() == std::io::ErrorKind::Interrupted
+            );
+            // Cliclack already closes the form when a prompt is cancelled.
+            if interactive && !prompt_cancelled {
+                let _ = cliclack::outro_cancel(if matches!(error, Error::Cancelled) {
+                    "Cancelled."
+                } else {
+                    "Operation failed."
+                });
+            }
+            if !prompt_cancelled {
+                eprintln!("{:?}", miette::Report::new(error));
+            }
             ExitCode::FAILURE
         }
     }

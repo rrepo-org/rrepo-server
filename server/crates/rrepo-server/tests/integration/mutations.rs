@@ -43,7 +43,7 @@ async fn azure_deletes_selected_package_versions_together() -> TestResult {
         ("azidentity".into(), "1.2.0".parse()?),
     ];
     assert_eq!(
-        rrepo_server::repository::delete::delete(&fixture.storage, &selected).await?,
+        rrepo_server::repository::delete::delete(&fixture.storage, &selected, None).await?,
         3
     );
 

@@ -11,6 +11,7 @@ pub(crate) async fn delete(
     args: &Args,
     package: Option<String>,
     version: Option<Version>,
+    progress: Option<&cliclack::ProgressBar>,
 ) -> Result<(), Error> {
     if (package.is_none() || version.is_none()) && !cli::interactive() {
         return Err(Error::InputRequired(
@@ -23,11 +24,10 @@ pub(crate) async fn delete(
     } else {
         let choices = repository::delete::choices(&storage).await?;
         if choices.is_empty() {
-            tracing::info!("repository has no packages to delete");
+            cliclack::log::info("Repository has no packages to delete.")?;
             return Ok(());
         }
         tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
-            cliclack::intro("Delete package versions")?;
             cliclack::log::info(
                 "Type to filter, Space to select, Enter to delete the selected versions.",
             )?;
@@ -43,10 +43,19 @@ pub(crate) async fn delete(
         })
         .await??
     };
-    let count = repository::delete::delete(&storage, &packages).await?;
-    tracing::info!(
-        artifacts = count,
-        "delete complete; affected indexes rebuilt"
-    );
+    if let Some(progress) = progress {
+        progress.start("Waiting for repository writer lock");
+    }
+    let count = repository::delete::delete(&storage, &packages, progress).await?;
+    if let Some(progress) = progress {
+        progress.stop(format!(
+            "Archives deleted: {count}; affected indexes rebuilt."
+        ));
+    } else {
+        tracing::info!(
+            artifacts = count,
+            "delete complete; affected indexes rebuilt"
+        );
+    }
     Ok(())
 }

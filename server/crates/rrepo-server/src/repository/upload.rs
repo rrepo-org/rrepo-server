@@ -106,7 +106,12 @@ fn read_archive(path: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
 /// # Errors
 /// Existing destinations require `force`. A failure after publication begins
 /// retains the lock and reports that the operation may be partially applied.
-pub async fn upload(storage: &Storage, inputs: &[Upload], force: bool) -> Result<usize, Error> {
+pub async fn upload(
+    storage: &Storage,
+    inputs: &[Upload],
+    force: bool,
+    progress: Option<&cliclack::ProgressBar>,
+) -> Result<usize, Error> {
     let mut keys = BTreeSet::new();
     for input in inputs {
         let key = input.artifact.archive_key();
@@ -114,15 +119,25 @@ pub async fn upload(storage: &Storage, inputs: &[Upload], force: bool) -> Result
             return Err(invalid(&key, "duplicate destination in upload batch"));
         }
     }
+    if let Some(progress) = progress {
+        progress.set_length(inputs.len() as u64 + 1);
+        progress.set_message("Waiting for repository writer lock");
+    }
     let lock = WriteLock::acquire(storage).await?;
+    if let Some(progress) = progress {
+        progress.set_message("Checking upload destinations");
+    }
     if let Err(error) = check_destinations(storage, &keys, force).await {
         lock.release(storage).await?;
         return Err(error);
     }
-    let result = upload_locked(storage, inputs).await;
+    let result = upload_locked(storage, inputs, progress).await;
     match result {
         Ok(count) => {
             lock.release(storage).await?;
+            if let Some(progress) = progress {
+                progress.inc(1);
+            }
             Ok(count)
         }
         Err(error) => Err(Error::Incomplete(Box::new(error))),
@@ -151,9 +166,16 @@ async fn check_destinations(
     clippy::case_sensitive_file_extension_comparisons,
     reason = "Repository object keys and archive extensions are case-sensitive"
 )]
-async fn upload_locked(storage: &Storage, inputs: &[Upload]) -> Result<usize, Error> {
+async fn upload_locked(
+    storage: &Storage,
+    inputs: &[Upload],
+    progress: Option<&cliclack::ProgressBar>,
+) -> Result<usize, Error> {
     let mut targets = BTreeSet::new();
     for input in inputs {
+        if let Some(progress) = progress {
+            progress.set_message(format!("Uploading {}", input.artifact.repository_path()));
+        }
         let path = input.path.clone();
         let (archive, description) =
             tokio::task::spawn_blocking(move || read_archive(&path)).await??;
@@ -179,7 +201,14 @@ async fn upload_locked(storage: &Storage, inputs: &[Upload]) -> Result<usize, Er
             .await
             .map_err(Error::Publish)?;
         targets.insert(input.artifact.target.clone());
-        tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
+        if let Some(progress) = progress {
+            progress.inc(1);
+        } else {
+            tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
+        }
+    }
+    if let Some(progress) = progress {
+        progress.set_message("Rebuilding affected indexes and releasing writer lock");
     }
     rebuild::refresh(storage, &targets, false).await?;
     Ok(inputs.len())
