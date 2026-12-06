@@ -85,7 +85,7 @@ pub(crate) struct ServeArgs {
 pub(crate) struct ClientArgs {
     #[command(flatten)]
     pub(crate) repository: Option<RepositoryArgs>,
-    /// Maximum simultaneous storage operations and rebuild archive jobs.
+    /// Maximum simultaneous storage operations and archive jobs.
     #[arg(long, env = "RREPO_STORAGE_CONCURRENCY", default_value = "8")]
     pub(crate) storage_concurrency: NonZeroUsize,
 }

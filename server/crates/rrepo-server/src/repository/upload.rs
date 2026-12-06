@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
+
 use super::{
     Error, invalid,
     layout::Artifact,
@@ -163,67 +165,98 @@ async fn check_destinations(
     Ok(())
 }
 
-#[allow(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "Repository object keys and archive extensions are case-sensitive"
-)]
 async fn upload_locked(
     storage_client: &StorageClient,
     inputs: &[Upload],
     progress: Option<&cliclack::MultiProgress>,
 ) -> Result<usize, Error> {
-    let mut targets = BTreeSet::new();
-    for input in inputs {
-        let directory = std::env::current_dir()?;
-        let path_label = input
-            .path
-            .strip_prefix(&directory)
-            .unwrap_or(&input.path)
-            .display();
-        let extraction = progress.map(|group| {
-            let bar = group.add(cliclack::spinner());
-            bar.start(format!("Extracting DESCRIPTION · {path_label}"));
-            bar
-        });
-        let path = input.path.clone();
-        let (archive, description) =
-            tokio::task::spawn_blocking(move || read_archive(&path)).await??;
-        if let Some(bar) = extraction {
-            bar.stop(format!("Extracted DESCRIPTION · {path_label}"));
+    let mut pending = inputs.iter();
+    let mut jobs = FuturesUnordered::new();
+    for input in pending.by_ref().take(storage_client.concurrency()) {
+        jobs.push(upload_one(storage_client, input, progress));
+    }
+    let mut failure = None;
+    while let Some(result) = jobs.next().await {
+        if let Err(error) = result {
+            failure.get_or_insert(error);
         }
-        // Recheck identity in case a local file changed since interactive preparation.
-        let key = input.artifact.archive_key();
-        let record = metadata::parse(&description, &key)?;
-        metadata::validate_artifact(&input.artifact, &record)?;
-        let content_type = if key.ends_with(".zip") {
-            "application/zip"
-        } else {
-            "application/gzip"
-        };
-        let publication = progress.map(|group| {
-            let bar = group.add(cliclack::spinner());
-            bar.start(format!("Uploading · {}", input.artifact.repository_path()));
-            bar
-        });
-        storage_client
-            .write(&key, archive, content_type)
-            .await
-            .map_err(Error::Publish)?;
-        storage_client
-            .write(
-                &input.artifact.description_key(),
-                description,
-                "text/plain; charset=utf-8",
-            )
-            .await
-            .map_err(Error::Publish)?;
-        targets.insert(input.artifact.target.clone());
-        if let Some(bar) = publication {
-            bar.stop(format!("Uploaded · {}", input.artifact.repository_path()));
-        } else {
-            tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
+        // Stop scheduling on failure, but finish active jobs before returning.
+        // Their storage writes and blocking extraction must stay inside the batch lock.
+        if failure.is_none()
+            && let Some(input) = pending.next()
+        {
+            jobs.push(upload_one(storage_client, input, progress));
         }
     }
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let targets = inputs
+        .iter()
+        .map(|input| input.artifact.target.clone())
+        .collect();
     rebuild::refresh(storage_client, &targets, progress).await?;
     Ok(inputs.len())
 }
+
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "Repository object keys and archive extensions are case-sensitive"
+)]
+async fn upload_one(
+    storage_client: &StorageClient,
+    input: &Upload,
+    progress: Option<&cliclack::MultiProgress>,
+) -> Result<(), Error> {
+    let directory = std::env::current_dir()?;
+    let path_label = input
+        .path
+        .strip_prefix(&directory)
+        .unwrap_or(&input.path)
+        .display();
+    let extraction = progress.map(|group| {
+        let bar = group.add(cliclack::spinner());
+        bar.start(format!("Extracting DESCRIPTION · {path_label}"));
+        bar
+    });
+    let path = input.path.clone();
+    let (archive, description) = tokio::task::spawn_blocking(move || read_archive(&path)).await??;
+    if let Some(bar) = extraction {
+        bar.stop(format!("Extracted DESCRIPTION · {path_label}"));
+    }
+    // Recheck identity in case a local file changed since interactive preparation.
+    let key = input.artifact.archive_key();
+    let record = metadata::parse(&description, &key)?;
+    metadata::validate_artifact(&input.artifact, &record)?;
+    let content_type = if key.ends_with(".zip") {
+        "application/zip"
+    } else {
+        "application/gzip"
+    };
+    let publication = progress.map(|group| {
+        let bar = group.add(cliclack::spinner());
+        bar.start(format!("Uploading · {}", input.artifact.repository_path()));
+        bar
+    });
+    storage_client
+        .write(&key, archive, content_type)
+        .await
+        .map_err(Error::Publish)?;
+    storage_client
+        .write(
+            &input.artifact.description_key(),
+            description,
+            "text/plain; charset=utf-8",
+        )
+        .await
+        .map_err(Error::Publish)?;
+    if let Some(bar) = publication {
+        bar.stop(format!("Uploaded · {}", input.artifact.repository_path()));
+    } else {
+        tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

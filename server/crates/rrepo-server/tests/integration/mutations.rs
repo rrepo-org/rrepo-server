@@ -15,6 +15,34 @@ use crate::{
 };
 
 #[tokio::test]
+async fn azure_uploads_mixed_batch_and_refreshes_affected_indexes() -> TestResult {
+    use rrepo_server::repository::upload::{RequestedTarget, prepare, upload};
+
+    let fixture = Fixture::start(Backend::Azure).await?;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let inputs = SOURCES
+        .iter()
+        .map(|row| row.0)
+        .chain(BINARIES.iter().map(|row| row.0))
+        .map(|file| {
+            let requested = RequestedTarget {
+                linux_distro: file.contains("/linux-").then(|| "noble".into()),
+                ..RequestedTarget::default()
+            };
+            prepare(root.join(file), &requested)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        upload(&fixture.storage_client, &inputs, false, None).await?,
+        inputs.len()
+    );
+    let indexes = check_uploaded(&fixture).await?;
+    check_indexes(&fixture, &indexes).await?;
+    assert!(lock::owner(&fixture.storage_client).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn azure_deletes_selected_package_versions_together() -> TestResult {
     let fixture = Fixture::start(Backend::Azure).await?;
     for &(file, digest, key, _) in SOURCES {

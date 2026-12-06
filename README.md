@@ -53,8 +53,11 @@ a recent connection or prompt for a new one. Credentials come from the provider'
 
 The concurrency budget is shared by all clones of the configured client, including
 HTTP downloads. A streamed response holds its permit until EOF or cancellation.
-Rebuild also bounds whole archive jobs by the same limit, including extraction
-and sidecar publication. This is a per-process limit, not a bucket-wide limit;
+Rebuild and upload also bound whole archive jobs by the same limit, including
+extraction and sidecar publication. A batch upload holds one writer lock and
+refreshes each affected index after all archives succeed. If a job fails, no new
+archive jobs start; active jobs finish before the error is returned, and the lock
+is retained for manual recovery. This is a per-process limit, not a bucket-wide limit;
 writer locking remains separate. It is a runtime option, not saved in connection
 history. Flags follow the command: `rrepo-server rebuild --storage-concurrency 4`.
 `serve`, `upload`, `delete`, and `rebuild` expose this setting; `lock` and
