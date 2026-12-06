@@ -25,6 +25,10 @@ Start the server with one command after setting the storage environment variable
 cargo run --manifest-path server/Cargo.toml -p rrepo-server
 ```
 
+Running `rrepo-server` without arguments or storage environment settings prints
+help and exits successfully. With storage configuration, the same command starts
+the server; incomplete configuration still reports the missing fields.
+
 The compiled `rrepo-server` binary accepts the same configuration. Serving needs
 explicit storage configuration through flags or environment variables. Interactive
 commands such as `rrepo-server upload` and `rrepo-server delete` can instead select

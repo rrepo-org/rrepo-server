@@ -5,7 +5,7 @@ mod upload;
 
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use rrepo_server::storage;
 use rrepo_server::storage::Storage;
 use tokio::net::TcpListener;
@@ -41,6 +41,15 @@ enum Error {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
+    if std::env::args_os().len() == 1 && args.connection == cli::Connection::default() {
+        return match Args::command().print_help() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let interactive = cli::interactive() && args.command.is_some();
     let show_progress = interactive
         && matches!(
