@@ -129,13 +129,20 @@ existing archives and indexes; their indexes must be seeded separately. Binary
 index generation, upload/delete APIs, latest-only indexes, Entra authentication,
 Docker publishing, and Terraform modules remain future work.
 
-Run the workspace checks with:
+The workspace uses [cargo-nextest](https://nexte.st/) for unit and integration
+tests. Install it once with `cargo install cargo-nextest --locked` if needed.
+Reporting settings live in `server/.config/nextest.toml`.
+
+Run the workspace checks from the repository root:
 
 ```sh
 cargo fmt --manifest-path server/Cargo.toml --all --check
-cargo test --manifest-path server/Cargo.toml --workspace --locked
+cargo nextest run --manifest-path server/Cargo.toml --workspace --all-targets --locked
+cargo test --manifest-path server/Cargo.toml --workspace --doc --locked
 cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
 ```
+
+Documentation tests run separately because Nextest does not run them.
 
 The integration tests require a running Docker daemon. Testcontainers starts
 Azurite on dynamically assigned ports, creates and seeds a temporary container,

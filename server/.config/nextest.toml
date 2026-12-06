@@ -1,0 +1,3 @@
+[profile.default]
+status-level = "pass"
+final-status-level = "all"
