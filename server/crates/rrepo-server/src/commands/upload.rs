@@ -20,7 +20,7 @@ pub(crate) async fn run(
     options: UploadArgs,
 ) -> Result<(), Error> {
     if interactive() {
-        cliclack::intro("Upload packages")?;
+        cliclack::intro("rrepo-server · upload")?;
     }
     let mut progress = None;
     let result = interruptible(async {
@@ -45,9 +45,7 @@ pub(crate) async fn run(
     match result {
         Ok(count) => {
             if interactive() {
-                cliclack::outro(format!(
-                    "Archives uploaded: {count}; affected indexes rebuilt."
-                ))?;
+                cliclack::outro(format!("Uploaded {count} archives; indexes updated."))?;
             } else {
                 tracing::info!(
                     packages = count,
@@ -104,10 +102,8 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
             "No .tar.gz, .tgz, or .zip archives found in the current directory tree. Run from a directory containing archives, or pass one explicitly: rrepo-server upload <file>".into(),
         ));
     }
-    cliclack::log::info(
-        "Archives in the current directory tree.\nType to filter, Space to select, Enter to continue.",
-    )?;
-    let mut picker = cliclack::multiselect("Package archives")
+    cliclack::log::info("Type to filter · Space to select")?;
+    let mut picker = cliclack::multiselect("Archives to upload")
         .filter_mode()
         .max_rows(10);
     for path in candidates {
@@ -116,7 +112,7 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
     }
     let paths = picker.interact()?;
     if !force {
-        force = cliclack::confirm("Allow replacing existing artifacts?")
+        force = cliclack::confirm("Replace existing archives?")
             .initial_value(false)
             .interact()?;
     }
@@ -149,7 +145,16 @@ fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, E
         match repository::upload::prepare(path.to_path_buf(), &requested) {
             Ok(input) => return Ok(input),
             Err(repository::Error::MissingTargetField { field, .. }) if interactive() => {
-                let label = format!("{}: {field}", path.display());
+                let directory = std::env::current_dir()?;
+                let relative_path = path.strip_prefix(&directory).unwrap_or(path);
+                let field_label = match field {
+                    "kind" => "Package type",
+                    "platform" => "Platform",
+                    "linux-distro" => "Ubuntu release",
+                    "r-series" => "R series",
+                    _ => unreachable!("repository requested an unknown target field"),
+                };
+                let label = format!("{field_label} — {}", relative_path.display());
                 match field {
                     "kind" => {
                         requested.kind = Some(
@@ -163,10 +168,8 @@ fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, E
                     }
                     "platform" => requested.platform = Some(cliclack::input(label).interact()?),
                     "linux-distro" => {
-                        let directory = std::env::current_dir()?;
-                        let relative_path = path.strip_prefix(&directory).unwrap_or(path);
                         requested.linux_distro = Some(
-                            cliclack::select(format!("Linux distro — {}", relative_path.display()))
+                            cliclack::select(label)
                                 .item("resolute", "Ubuntu 26.04 LTS", "Resolute")
                                 .item("noble", "Ubuntu 24.04 LTS", "Noble")
                                 .item("jammy", "Ubuntu 22.04 LTS", "Jammy")

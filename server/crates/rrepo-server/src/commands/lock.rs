@@ -11,7 +11,7 @@ use crate::{
 
 pub(crate) async fn run(repository_config: Option<RepositoryConfig>) -> Result<(), Error> {
     if interactive() {
-        cliclack::intro("Repository writer lock")?;
+        cliclack::intro("rrepo-server · lock")?;
     }
     let result = interruptible(async {
         let repository_config =

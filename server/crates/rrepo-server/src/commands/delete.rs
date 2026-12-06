@@ -16,7 +16,7 @@ pub(crate) async fn run(
     version: Option<Version>,
 ) -> Result<(), Error> {
     if interactive() {
-        cliclack::intro("Delete package versions")?;
+        cliclack::intro("rrepo-server · delete")?;
     }
     let mut progress = None;
     let result = interruptible(async {
@@ -37,13 +37,10 @@ pub(crate) async fn run(
                 return Ok(0);
             }
             tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
-                cliclack::log::info(
-                    "Type to filter, Space to select, Enter to delete the selected versions.",
-                )?;
-                let mut select =
-                    cliclack::multiselect("Package versions to delete (source and all binaries)")
-                        .filter_mode()
-                        .max_rows(10);
+                cliclack::log::info("Type to filter · Space to select")?;
+                let mut select = cliclack::multiselect("Delete versions (source + binaries)")
+                    .filter_mode()
+                    .max_rows(10);
                 for (package, version) in choices {
                     let label = format!("{package} {version}");
                     select = select.item((package, version), label, "");
@@ -70,7 +67,7 @@ pub(crate) async fn run(
             if interactive() {
                 let message = match count {
                     0 => "No packages to delete.".into(),
-                    _ => format!("Archives deleted: {count}; affected indexes rebuilt."),
+                    _ => format!("Deleted {count} archives; indexes updated."),
                 };
                 cliclack::outro(message)?;
             } else {

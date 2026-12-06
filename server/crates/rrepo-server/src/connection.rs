@@ -140,6 +140,9 @@ pub(crate) fn resolve(
     repository_config: Option<RepositoryConfig>,
 ) -> Result<RepositoryConfig, Error> {
     if let Some(repository_config) = repository_config {
+        if interactive() {
+            cliclack::log::info(format!("Repository: {}", label(&repository_config)))?;
+        }
         return Ok(repository_config);
     }
     if !interactive() {
@@ -150,9 +153,7 @@ pub(crate) fn resolve(
 
     let mut history = read(&path()?)?;
     if !history.connections.is_empty() {
-        let mut select = cliclack::select("Which repository?")
-            .filter_mode()
-            .max_rows(10);
+        let mut select = cliclack::select("Repository").filter_mode().max_rows(10);
         for (index, repository_config) in history.connections.iter().enumerate() {
             select = select.item(
                 Some(index),
@@ -196,7 +197,7 @@ fn prompt() -> Result<RepositoryConfig, Error> {
             let bucket = cliclack::input("Blob container").interact()?;
             let endpoint = prompt_endpoint()?;
             let ca_cert = if endpoint.is_some() {
-                let cert: String = cliclack::input("Additional CA certificate path (optional)")
+                let cert: String = cliclack::input("CA certificate path (optional)")
                     .required(false)
                     .interact()?;
                 if cert.is_empty() {
@@ -235,7 +236,7 @@ fn prompt() -> Result<RepositoryConfig, Error> {
 
 fn prompt_endpoint() -> Result<Option<Url>, Error> {
     let endpoint: String = cliclack::input("Custom endpoint (optional)")
-        .placeholder("Leave empty for the provider's default endpoint")
+        .placeholder("Default endpoint if empty")
         .required(false)
         .validate(|value: &String| {
             if value.is_empty() {

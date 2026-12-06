@@ -14,7 +14,7 @@ pub(crate) async fn run(
     full: bool,
 ) -> Result<(), Error> {
     if interactive() {
-        cliclack::intro("Rebuild indexes")?;
+        cliclack::intro("rrepo-server · rebuild")?;
     }
     let result = interruptible(async {
         let repository_config =
