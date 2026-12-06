@@ -102,7 +102,7 @@ async fn azure_deletes_selected_package_versions() -> TestResult {
 async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let build = Command::new("docker")
-        .current_dir(crate_root.join("../../.."))
+        .current_dir(crate_root.join("../.."))
         .args(["buildx", "bake", "ci", "--load"])
         .kill_on_drop(true)
         .output()

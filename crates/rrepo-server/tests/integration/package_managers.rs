@@ -15,7 +15,7 @@ use crate::{
 #[tokio::test]
 async fn renv_prefers_linux_binaries_and_falls_back_to_source() -> TestResult {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repository_root = crate_root.join("../../..");
+    let repository_root = crate_root.join("../..");
     let build = Command::new("docker")
         .current_dir(repository_root)
         .args(["buildx", "bake", "runtime", "renv-client", "--load"])

@@ -8,7 +8,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
-COPY server/ ./
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ ./crates/
 
 ARG TARGETARCH
 ARG CARGO_BUILD_JOBS=2
@@ -26,7 +27,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/rrepo-server /usr/local/bin/rrepo-server
-COPY server/crates/r-archive/LICENSE /usr/share/doc/rrepo-server/r-archive-LICENSE
+COPY crates/r-archive/LICENSE /usr/share/doc/rrepo-server/r-archive-LICENSE
 ENV RREPO_LISTEN=0.0.0.0:8080
 EXPOSE 8080
 # No entrypoint: use this as a job container and install your own tools.
@@ -34,7 +35,7 @@ CMD ["bash"]
 
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 COPY --from=build /out/rrepo-server /usr/local/bin/rrepo-server
-COPY server/crates/r-archive/LICENSE /usr/share/doc/rrepo-server/r-archive-LICENSE
+COPY crates/r-archive/LICENSE /usr/share/doc/rrepo-server/r-archive-LICENSE
 ENV RREPO_LISTEN=0.0.0.0:8080
 EXPOSE 8080
 USER 65532:65532

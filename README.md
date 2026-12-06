@@ -2,7 +2,7 @@
 
 Local prototype of a bucket-backed R package repository.
 
-The Rust workspace lives in `server/`. It currently contains:
+The repository root is the Cargo workspace. It contains:
 
 - `r-archive`: archive handling vendored from rrepo-org/r-package-installer.
 - `rrepo-server`: an Axum server for source and binary repositories, with explicit index rebuilding and local batch upload/delete commands.
@@ -32,7 +32,7 @@ repository, and storage API; CLI modules belong only to the binary.
 Start the server with one command after setting the storage environment variables:
 
 ```sh
-cargo run --manifest-path server/Cargo.toml -p rrepo-server -- serve
+cargo run -p rrepo-server -- serve
 ```
 
 Clap requires a subcommand and handles missing-command help itself (exit code 2).
@@ -231,10 +231,10 @@ Run explicit rebuilding with the same storage environment variables:
 
 ```sh
 # Regenerate indexes from existing descriptions; no archive downloads.
-cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild
+cargo run -p rrepo-server -- rebuild
 
 # Re-extract descriptions with bounded concurrency, repair sidecars, then rebuild indexes.
-cargo run --manifest-path server/Cargo.toml -p rrepo-server -- rebuild --full
+cargo run -p rrepo-server -- rebuild --full
 ```
 
 With the compiled binary on your PATH and storage environment variables set:
@@ -493,10 +493,10 @@ tests. Install it once with `cargo install cargo-nextest --locked` if needed.
 Run the workspace checks from the repository root:
 
 ```sh
-cargo fmt --manifest-path server/Cargo.toml --all --check
-cargo nextest run --manifest-path server/Cargo.toml --workspace --all-targets --locked
-cargo test --manifest-path server/Cargo.toml --workspace --doc --locked
-cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo nextest run --workspace --all-targets --locked
+cargo test --workspace --doc --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
 Documentation tests run separately because Nextest does not run them.
@@ -540,7 +540,7 @@ The binary tests seed all 17 published archives from the pinned Sentry and
 Azure Identity releases, with explicit per-target indexes. They check exact bytes,
 both index formats, platform/R-series separation, HEAD, write rejection, and
 invalid paths. ISO currencies remains source-only. Fixtures and provenance are
-in `server/crates/rrepo-server/tests/fixtures/`; the static Rust metadata tables
+in `crates/rrepo-server/tests/fixtures/`; the static Rust metadata tables
 and release provenance are in `tests/integration/data.rs` within the server crate.
 
 The renv end-to-end test builds the runtime image and a separate `renv-client`
@@ -572,5 +572,5 @@ empty indexes, absent-version deletion, unchanged unrelated objects, and that
 upload/delete wait for an existing writer lock. The CI image is therefore built
 by the full test suite alongside the runtime and renv client images.
 
-See `server/crates/r-archive/VENDORED.md` for the upstream revision, license,
+See `crates/r-archive/VENDORED.md` for the upstream revision, license,
 and local changes.
