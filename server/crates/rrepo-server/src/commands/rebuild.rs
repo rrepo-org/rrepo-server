@@ -1,3 +1,8 @@
+use std::io::ErrorKind;
+
+use rrepo_server::repository::rebuild;
+
+use super::interruptible;
 use crate::{
     Error,
     cli::interactive,
@@ -11,21 +16,27 @@ pub(crate) async fn run(
     if interactive() {
         cliclack::intro("Rebuild indexes")?;
     }
-    let result = super::interruptible(async {
+    let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         let storage_client = connect(repository_config).await?;
 
-        let count = rrepo_server::repository::rebuild(&storage_client, full).await?;
-        tracing::info!(packages = count, "rebuilt repository indexes");
-        Ok(())
+        Ok(rebuild(&storage_client, full).await?)
     })
     .await;
-    if interactive() {
-        match &result {
-            Ok(()) => cliclack::outro("Indexes rebuilt.")?,
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => {
+    match result {
+        Ok(count) => {
+            if interactive() {
+                cliclack::outro(format!("Indexes rebuilt for {count} packages."))?;
+            } else {
+                tracing::info!(packages = count, "rebuilt repository indexes");
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if interactive()
+                && !matches!(&error, Error::Io(source) if source.kind() == ErrorKind::Interrupted)
+            {
                 // Keep the operational error if terminal output also fails.
                 let _ = cliclack::outro_cancel(if matches!(error, Error::Cancelled) {
                     "Rebuild cancelled."
@@ -33,7 +44,7 @@ pub(crate) async fn run(
                     "Rebuild failed."
                 });
             }
+            Err(error)
         }
     }
-    result
 }

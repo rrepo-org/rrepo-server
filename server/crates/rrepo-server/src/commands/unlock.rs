@@ -1,3 +1,8 @@
+use std::io::ErrorKind;
+
+use rrepo_server::repository::lock::unlock;
+
+use super::interruptible;
 use crate::{
     Error,
     cli::interactive,
@@ -8,21 +13,28 @@ pub(crate) async fn run(repository_config: Option<RepositoryConfig>) -> Result<(
     if interactive() {
         cliclack::intro("Clear writer lock")?;
     }
-    let result = super::interruptible(async {
+    let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         let storage_client = connect(repository_config).await?;
 
-        rrepo_server::repository::lock::unlock(&storage_client).await?;
-        tracing::info!("writer lock cleared");
+        unlock(&storage_client).await?;
         Ok(())
     })
     .await;
-    if interactive() {
-        match &result {
-            Ok(()) => cliclack::outro("Writer lock cleared.")?,
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => {
+    match result {
+        Ok(()) => {
+            if interactive() {
+                cliclack::outro("Writer lock cleared.")?;
+            } else {
+                tracing::info!("writer lock cleared");
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if interactive()
+                && !matches!(&error, Error::Io(source) if source.kind() == ErrorKind::Interrupted)
+            {
                 // Keep the operational error if terminal output also fails.
                 let _ = cliclack::outro_cancel(if matches!(error, Error::Cancelled) {
                     "Unlock cancelled."
@@ -30,7 +42,7 @@ pub(crate) async fn run(repository_config: Option<RepositoryConfig>) -> Result<(
                     "Unlock failed."
                 });
             }
+            Err(error)
         }
     }
-    result
 }

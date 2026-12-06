@@ -1,10 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use rrepo_server::repository::{
     self,
     upload::{ArtifactKind, RequestedTarget, Upload},
 };
 
+use super::interruptible;
 use crate::{
     Error,
     cli::{UploadArgs, interactive},
@@ -19,7 +23,7 @@ pub(crate) async fn run(
         cliclack::intro("Upload packages")?;
     }
     let mut progress = None;
-    let result = super::interruptible(async {
+    let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
@@ -32,28 +36,30 @@ pub(crate) async fn run(
         }
         let storage_client = connect(repository_config).await?;
 
-        let count = repository::upload::upload(&storage_client, &inputs, force, progress).await?;
-        if let Some(progress) = progress {
-            progress.stop(format!(
-                "Archives uploaded: {count}; affected indexes rebuilt."
-            ));
-        } else {
-            tracing::info!(
-                packages = count,
-                "upload complete; affected indexes rebuilt"
-            );
-        }
-        Ok(())
+        Ok(repository::upload::upload(&storage_client, &inputs, force, progress).await?)
     })
     .await;
     if let Some(progress) = &progress {
         progress.clear();
     }
-    if interactive() {
-        match &result {
-            Ok(()) => cliclack::outro("Upload complete.")?,
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => {
+    match result {
+        Ok(count) => {
+            if interactive() {
+                cliclack::outro(format!(
+                    "Archives uploaded: {count}; affected indexes rebuilt."
+                ))?;
+            } else {
+                tracing::info!(
+                    packages = count,
+                    "upload complete; affected indexes rebuilt"
+                );
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if interactive()
+                && !matches!(&error, Error::Io(source) if source.kind() == ErrorKind::Interrupted)
+            {
                 // Keep the operational error if terminal output also fails.
                 let _ = cliclack::outro_cancel(if matches!(error, Error::Cancelled) {
                     "Upload cancelled."
@@ -61,9 +67,9 @@ pub(crate) async fn run(
                     "Upload failed."
                 });
             }
+            Err(error)
         }
     }
-    result
 }
 
 fn prepare(options: UploadArgs) -> Result<(Vec<Upload>, bool), Error> {

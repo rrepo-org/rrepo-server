@@ -1,6 +1,9 @@
+use std::io::ErrorKind;
+
 use r_metadata::Version;
 use rrepo_server::repository;
 
+use super::interruptible;
 use crate::{
     Error,
     cli::interactive,
@@ -16,7 +19,7 @@ pub(crate) async fn run(
         cliclack::intro("Delete package versions")?;
     }
     let mut progress = None;
-    let result = super::interruptible(async {
+    let result = interruptible(async {
         let repository_config =
             tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         if (package.is_none() || version.is_none()) && !interactive() {
@@ -31,8 +34,7 @@ pub(crate) async fn run(
         } else {
             let choices = repository::delete::choices(&storage_client).await?;
             if choices.is_empty() {
-                cliclack::log::info("Repository has no packages to delete.")?;
-                return Ok(());
+                return Ok(0);
             }
             tokio::task::spawn_blocking(move || -> Result<_, std::io::Error> {
                 cliclack::log::info(
@@ -57,28 +59,32 @@ pub(crate) async fn run(
         if let Some(progress) = progress {
             progress.start("Waiting for repository writer lock");
         }
-        let count = repository::delete::delete(&storage_client, &packages, progress).await?;
-        if let Some(progress) = progress {
-            progress.stop(format!(
-                "Archives deleted: {count}; affected indexes rebuilt."
-            ));
-        } else {
-            tracing::info!(
-                artifacts = count,
-                "delete complete; affected indexes rebuilt"
-            );
-        }
-        Ok(())
+        Ok(repository::delete::delete(&storage_client, &packages, progress).await?)
     })
     .await;
     if let Some(progress) = &progress {
         progress.clear();
     }
-    if interactive() {
-        match &result {
-            Ok(()) => cliclack::outro("Deletion complete.")?,
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => {
+    match result {
+        Ok(count) => {
+            if interactive() {
+                let message = match count {
+                    0 => "No packages to delete.".into(),
+                    _ => format!("Archives deleted: {count}; affected indexes rebuilt."),
+                };
+                cliclack::outro(message)?;
+            } else {
+                tracing::info!(
+                    artifacts = count,
+                    "delete complete; affected indexes rebuilt"
+                );
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if interactive()
+                && !matches!(&error, Error::Io(source) if source.kind() == ErrorKind::Interrupted)
+            {
                 // Keep the operational error if terminal output also fails.
                 let _ = cliclack::outro_cancel(if matches!(error, Error::Cancelled) {
                     "Deletion cancelled."
@@ -86,7 +92,7 @@ pub(crate) async fn run(
                     "Deletion failed."
                 });
             }
+            Err(error)
         }
     }
-    result
 }
