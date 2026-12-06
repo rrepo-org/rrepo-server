@@ -7,7 +7,7 @@ use axum::{
 };
 use azure_storage_blobs::prelude::ContainerClient;
 
-use super::download::{self, ReadError};
+use super::{ReadError, blob_response};
 use crate::repository::{BinaryKind, IndexFormat, Target};
 
 pub(super) fn routes() -> Router<ContainerClient> {
@@ -78,5 +78,5 @@ async fn response(
     format: IndexFormat,
     method: Method,
 ) -> Result<Response, ReadError> {
-    download::response(container, &target.index_key(format), method).await
+    blob_response(container, &target.index_key(format), method).await
 }
