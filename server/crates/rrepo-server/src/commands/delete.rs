@@ -1,18 +1,20 @@
-use std::io::ErrorKind;
+use std::{cell::RefCell, collections::BTreeMap, io::ErrorKind};
 
 use rrepo_server::repository;
 
-use super::{
-    interruptible,
-    progress::{Operation, Progress},
-};
+use super::interruptible;
 use crate::{
     Error,
     cli::{DeleteArgs, interactive},
     connection::{connect, resolve},
 };
-use rrepo_server::repository::progress::Observer;
+use cliclack::ProgressBar;
+use rrepo_server::repository::progress::{ArtifactStage, Event, IndexStage, Phase};
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep native progress updates with the command that owns them"
+)]
 pub(crate) async fn run(args: DeleteArgs) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("rrepo-server · delete")?;
@@ -52,17 +54,95 @@ pub(crate) async fn run(args: DeleteArgs) -> Result<(), Error> {
             }
         };
         if interactive() {
-            progress = Some(Progress::new(Operation::Delete));
+            let group = cliclack::multi_progress("Delete");
+            let overall = group.add(cliclack::progress_bar(1));
+            overall.start("Connecting to repository");
+            progress = Some((group, overall));
         }
-        let reporter = progress.as_ref().map(|progress| progress as &dyn Observer);
-        Ok(repository::delete::delete(&storage_client, &packages, reporter).await?)
+        let artifacts = RefCell::new(BTreeMap::<String, ProgressBar>::new());
+        let indexes = RefCell::new(BTreeMap::<String, ProgressBar>::new());
+        let on_progress = |event: Event<'_>| {
+            let Some((group, overall)) = &progress else {
+                if let Event::Artifact {
+                    path,
+                    stage: ArtifactStage::Deleted,
+                } = event
+                {
+                    tracing::info!(artifact = path, "deleted package");
+                }
+                return;
+            };
+            match event {
+                Event::Phase(phase) => overall.set_message(match phase {
+                    Phase::WaitingForLock => "Waiting for writer lock",
+                    Phase::Scanning => "Scanning repository",
+                    Phase::CheckingDestinations => "Checking upload destinations",
+                    Phase::ReleasingLock => "Releasing writer lock",
+                }),
+                Event::Inventory { archives, indexes } => {
+                    overall.set_length((archives + indexes + 1) as u64);
+                    overall.set_message("Processing repository");
+                }
+                Event::Artifact { path, stage } => {
+                    let label = match stage {
+                        ArtifactStage::DeletingArchive => "Deleting archive",
+                        ArtifactStage::DeletingDescription => "Deleting DESCRIPTION",
+                        ArtifactStage::Deleted => "Deleted",
+                        ArtifactStage::Failed => "Failed",
+                        _ => return,
+                    };
+                    let mut artifacts = artifacts.borrow_mut();
+                    let bar = artifacts
+                        .entry(path.to_owned())
+                        .or_insert_with(|| group.add(cliclack::spinner()));
+                    let message = format!("{label} · {path}");
+                    match stage {
+                        ArtifactStage::Failed => bar.error(message),
+                        ArtifactStage::Deleted => {
+                            bar.stop(message);
+                            overall.inc(1);
+                        }
+                        _ => bar.start(message),
+                    }
+                }
+                Event::Index { target, stage } => {
+                    let mut indexes = indexes.borrow_mut();
+                    let bar = indexes.entry(target.to_owned()).or_insert_with(|| {
+                        let bar = group.add(cliclack::progress_bar(2));
+                        bar.start(format!("Indexes · {target}"));
+                        bar
+                    });
+                    match stage {
+                        IndexStage::Gzip => {
+                            bar.set_message(format!("Saving PACKAGES.gz · {target}"));
+                        }
+                        IndexStage::Plain => {
+                            bar.set_position(1);
+                            bar.set_message(format!("Saving PACKAGES · {target}"));
+                        }
+                        IndexStage::Published => {
+                            bar.set_position(2);
+                            bar.stop(format!("Indexes updated · {target}"));
+                            overall.inc(1);
+                        }
+                        IndexStage::Failed => bar.error(format!("Index update failed · {target}")),
+                    }
+                }
+                Event::Download { .. } | Event::RecordProcessed => {}
+                Event::Completed => {
+                    overall.inc(1);
+                    overall.stop("Finished");
+                }
+            }
+        };
+        Ok(repository::delete::delete(&storage_client, &packages, &on_progress).await?)
     })
     .await;
-    if let Some(progress) = &progress {
+    if let Some((group, _)) = &progress {
         match &result {
-            Ok(_) => progress.group.stop(),
-            Err(Error::Cancelled) => progress.group.cancel(),
-            Err(_) => progress.group.error("Deletion stopped"),
+            Ok(_) => group.stop(),
+            Err(Error::Cancelled) => group.cancel(),
+            Err(_) => group.error("Deletion stopped"),
         }
     }
     match result {

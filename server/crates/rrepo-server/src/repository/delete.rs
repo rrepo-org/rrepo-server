@@ -9,7 +9,7 @@ use super::{
     Error,
     layout::Artifact,
     lock::WriteLock,
-    progress::{ArtifactStage, Event, Phase, Reporter, report},
+    progress::{ArtifactStage, Event, Phase},
     rebuild,
 };
 use crate::storage::StorageClient;
@@ -39,14 +39,14 @@ pub async fn choices(storage_client: &StorageClient) -> Result<Vec<(String, Vers
 pub async fn delete(
     storage_client: &StorageClient,
     packages: &[(String, Version)],
-    progress: Reporter<'_>,
+    progress: &dyn Fn(Event<'_>),
 ) -> Result<usize, Error> {
     if packages.is_empty() {
         return Ok(0);
     }
-    report(progress, Event::Phase(Phase::WaitingForLock));
+    progress(Event::Phase(Phase::WaitingForLock));
     let lock = WriteLock::acquire(storage_client).await?;
-    report(progress, Event::Phase(Phase::Scanning));
+    progress(Event::Phase(Phase::Scanning));
     // Select under the lock so concurrent publishers cannot change the matching set.
     let selected = async {
         storage_client
@@ -80,13 +80,10 @@ pub async fn delete(
         .iter()
         .map(|artifact| artifact.target.clone())
         .collect::<BTreeSet<_>>();
-    report(
-        progress,
-        Event::Inventory {
-            archives: artifacts.len(),
-            indexes: targets.len(),
-        },
-    );
+    progress(Event::Inventory {
+        archives: artifacts.len(),
+        indexes: targets.len(),
+    });
     let result = async {
         stream::iter(&artifacts)
             .map(Ok::<_, Error>)
@@ -98,9 +95,9 @@ pub async fn delete(
     .await;
     match result {
         Ok(count) => {
-            report(progress, Event::Phase(Phase::ReleasingLock));
+            progress(Event::Phase(Phase::ReleasingLock));
             lock.release(storage_client).await?;
-            report(progress, Event::Completed);
+            progress(Event::Completed);
             Ok(count)
         }
         Err(error) => Err(Error::Incomplete(Box::new(error))),
@@ -110,47 +107,35 @@ pub async fn delete(
 async fn delete_artifact(
     storage_client: &StorageClient,
     artifact: &Artifact,
-    progress: Reporter<'_>,
+    progress: &dyn Fn(Event<'_>),
 ) -> Result<(), Error> {
     let path = artifact.repository_path();
     let result = async {
-        report(
-            progress,
-            Event::Artifact {
-                path: &path,
-                stage: ArtifactStage::DeletingArchive,
-            },
-        );
+        progress(Event::Artifact {
+            path: &path,
+            stage: ArtifactStage::DeletingArchive,
+        });
         storage_client
             .delete(&artifact.archive_key())
             .await
             .map_err(Error::Publish)?;
-        report(
-            progress,
-            Event::Artifact {
-                path: &path,
-                stage: ArtifactStage::DeletingDescription,
-            },
-        );
+        progress(Event::Artifact {
+            path: &path,
+            stage: ArtifactStage::DeletingDescription,
+        });
         storage_client
             .delete(&artifact.description_key())
             .await
             .map_err(Error::Publish)
     }
     .await;
-    report(
-        progress,
-        Event::Artifact {
-            path: &path,
-            stage: if result.is_ok() {
-                ArtifactStage::Deleted
-            } else {
-                ArtifactStage::Failed
-            },
+    progress(Event::Artifact {
+        path: &path,
+        stage: if result.is_ok() {
+            ArtifactStage::Deleted
+        } else {
+            ArtifactStage::Failed
         },
-    );
-    if progress.is_none() && result.is_ok() {
-        tracing::info!(artifact = %path, "deleted package");
-    }
+    });
     result
 }

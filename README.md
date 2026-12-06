@@ -10,7 +10,7 @@ The Rust workspace lives in `server/`. It currently contains:
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
 owns argument parsing, logging setup, dispatch, and error reporting. Each handler
 in `commands/` owns its connection prompts, form lifecycle, and progress cleanup.
-`commands/progress.rs` renders native Cliclack progress from repository events;
+Each command updates native Cliclack widgets directly in its repository event callback;
 repository and storage operations do not depend on terminal widgets.
 `connection.rs` holds complete Azure/S3 repository settings, the shared connection
 form, and private TOML history handling. Saved settings deserialize independently

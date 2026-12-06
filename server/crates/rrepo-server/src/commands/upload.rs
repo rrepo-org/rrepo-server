@@ -1,4 +1,6 @@
 use std::{
+    cell::RefCell,
+    collections::BTreeMap,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -8,17 +10,19 @@ use rrepo_server::repository::{
     upload::{ArtifactKind, RequestedTarget, Upload},
 };
 
-use super::{
-    interruptible,
-    progress::{Operation, Progress},
-};
+use super::interruptible;
 use crate::{
     Error,
     cli::{UploadArgs, UploadOptions, interactive},
     connection::{connect, resolve},
 };
-use rrepo_server::repository::progress::Observer;
+use cliclack::ProgressBar;
+use rrepo_server::repository::progress::{ArtifactStage, Event, IndexStage, Phase};
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep native progress updates with the command that owns them"
+)]
 pub(crate) async fn run(args: UploadArgs) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("rrepo-server · upload")?;
@@ -29,19 +33,99 @@ pub(crate) async fn run(args: UploadArgs) -> Result<(), Error> {
             tokio::task::spawn_blocking(move || resolve(args.client.repository)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(args.options)).await??;
         if interactive() {
-            progress = Some(Progress::new(Operation::Upload));
+            let group = cliclack::multi_progress("Upload");
+            let overall = group.add(cliclack::progress_bar(1));
+            overall.start("Connecting to repository");
+            progress = Some((group, overall));
         }
         let storage_client = connect(repository_config, args.client.storage_concurrency).await?;
-        let reporter = progress.as_ref().map(|progress| progress as &dyn Observer);
+        let artifacts = RefCell::new(BTreeMap::<String, ProgressBar>::new());
+        let indexes = RefCell::new(BTreeMap::<String, ProgressBar>::new());
+        let on_progress = |event: Event<'_>| {
+            let Some((group, overall)) = &progress else {
+                if let Event::Artifact {
+                    path,
+                    stage: ArtifactStage::Uploaded,
+                } = event
+                {
+                    tracing::info!(artifact = path, "uploaded package");
+                }
+                return;
+            };
+            match event {
+                Event::Phase(phase) => overall.set_message(match phase {
+                    Phase::WaitingForLock => "Waiting for writer lock",
+                    Phase::Scanning => "Scanning repository",
+                    Phase::CheckingDestinations => "Checking upload destinations",
+                    Phase::ReleasingLock => "Releasing writer lock",
+                }),
+                Event::Inventory { archives, indexes } => {
+                    overall.set_length((archives + indexes + 1) as u64);
+                    overall.set_message("Processing repository");
+                }
+                Event::Artifact { path, stage } => {
+                    let label = match stage {
+                        ArtifactStage::Extracting => "Extracting DESCRIPTION",
+                        ArtifactStage::Validating => "Validating",
+                        ArtifactStage::Uploading => "Uploading archive",
+                        ArtifactStage::SavingDescription => "Saving DESCRIPTION",
+                        ArtifactStage::Uploaded => "Uploaded",
+                        ArtifactStage::Failed => "Failed",
+                        _ => return,
+                    };
+                    let mut artifacts = artifacts.borrow_mut();
+                    let bar = artifacts
+                        .entry(path.to_owned())
+                        .or_insert_with(|| group.add(cliclack::spinner()));
+                    let message = format!("{label} · {path}");
+                    match stage {
+                        ArtifactStage::Failed => bar.error(message),
+                        ArtifactStage::Uploaded => {
+                            bar.stop(message);
+                            overall.inc(1);
+                        }
+                        _ => bar.start(message),
+                    }
+                }
+                Event::Index { target, stage } => {
+                    let mut indexes = indexes.borrow_mut();
+                    let bar = indexes.entry(target.to_owned()).or_insert_with(|| {
+                        let bar = group.add(cliclack::progress_bar(2));
+                        bar.start(format!("Indexes · {target}"));
+                        bar
+                    });
+                    match stage {
+                        IndexStage::Gzip => {
+                            bar.set_message(format!("Saving PACKAGES.gz · {target}"));
+                        }
+                        IndexStage::Plain => {
+                            bar.set_position(1);
+                            bar.set_message(format!("Saving PACKAGES · {target}"));
+                        }
+                        IndexStage::Published => {
+                            bar.set_position(2);
+                            bar.stop(format!("Indexes updated · {target}"));
+                            overall.inc(1);
+                        }
+                        IndexStage::Failed => bar.error(format!("Index update failed · {target}")),
+                    }
+                }
+                Event::Download { .. } | Event::RecordProcessed => {}
+                Event::Completed => {
+                    overall.inc(1);
+                    overall.stop("Finished");
+                }
+            }
+        };
 
-        Ok(repository::upload::upload(&storage_client, &inputs, force, reporter).await?)
+        Ok(repository::upload::upload(&storage_client, &inputs, force, &on_progress).await?)
     })
     .await;
-    if let Some(progress) = &progress {
+    if let Some((group, _)) = &progress {
         match &result {
-            Ok(_) => progress.group.stop(),
-            Err(Error::Cancelled) => progress.group.cancel(),
-            Err(_) => progress.group.error("Upload stopped"),
+            Ok(_) => group.stop(),
+            Err(Error::Cancelled) => group.cancel(),
+            Err(_) => group.error("Upload stopped"),
         }
     }
     match result {

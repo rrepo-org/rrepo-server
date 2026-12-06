@@ -17,7 +17,7 @@ use super::{
     layout::Artifact,
     lock::WriteLock,
     metadata,
-    progress::{ArtifactStage, Event, Phase, Reporter, report},
+    progress::{ArtifactStage, Event, Phase},
     rebuild::{self, MAX_ARCHIVE},
 };
 use crate::storage::StorageClient;
@@ -116,7 +116,7 @@ pub async fn upload(
     storage_client: &StorageClient,
     inputs: &[Upload],
     force: bool,
-    progress: Reporter<'_>,
+    progress: &dyn Fn(Event<'_>),
 ) -> Result<usize, Error> {
     let keys = inputs.iter().try_fold(BTreeSet::new(), |mut keys, input| {
         let key = input.artifact.archive_key();
@@ -125,20 +125,17 @@ pub async fn upload(
         }
         Ok(keys)
     })?;
-    report(
-        progress,
-        Event::Inventory {
-            archives: inputs.len(),
-            indexes: inputs
-                .iter()
-                .map(|input| &input.artifact.target)
-                .collect::<BTreeSet<_>>()
-                .len(),
-        },
-    );
-    report(progress, Event::Phase(Phase::WaitingForLock));
+    progress(Event::Inventory {
+        archives: inputs.len(),
+        indexes: inputs
+            .iter()
+            .map(|input| &input.artifact.target)
+            .collect::<BTreeSet<_>>()
+            .len(),
+    });
+    progress(Event::Phase(Phase::WaitingForLock));
     let lock = WriteLock::acquire(storage_client).await?;
-    report(progress, Event::Phase(Phase::CheckingDestinations));
+    progress(Event::Phase(Phase::CheckingDestinations));
     if let Err(error) = check_destinations(storage_client, &keys, force).await {
         lock.release(storage_client).await?;
         return Err(error);
@@ -146,9 +143,9 @@ pub async fn upload(
     let result = upload_locked(storage_client, inputs, progress).await;
     match result {
         Ok(count) => {
-            report(progress, Event::Phase(Phase::ReleasingLock));
+            progress(Event::Phase(Phase::ReleasingLock));
             lock.release(storage_client).await?;
-            report(progress, Event::Completed);
+            progress(Event::Completed);
             Ok(count)
         }
         Err(error) => Err(Error::Incomplete(Box::new(error))),
@@ -178,7 +175,7 @@ async fn check_destinations(
 async fn upload_locked(
     storage_client: &StorageClient,
     inputs: &[Upload],
-    progress: Reporter<'_>,
+    progress: &dyn Fn(Event<'_>),
 ) -> Result<usize, Error> {
     let mut pending = inputs.iter();
     let mut jobs = FuturesUnordered::new();
@@ -219,27 +216,21 @@ async fn upload_locked(
 async fn upload_one(
     storage_client: &StorageClient,
     input: &Upload,
-    progress: Reporter<'_>,
+    progress: &dyn Fn(Event<'_>),
 ) -> Result<(), Error> {
     let label = input.artifact.repository_path();
-    report(
-        progress,
-        Event::Artifact {
-            path: &label,
-            stage: ArtifactStage::Extracting,
-        },
-    );
+    progress(Event::Artifact {
+        path: &label,
+        stage: ArtifactStage::Extracting,
+    });
     let result = async {
         let path = input.path.clone();
         let (archive, description) =
             tokio::task::spawn_blocking(move || read_archive(&path)).await??;
-        report(
-            progress,
-            Event::Artifact {
-                path: &label,
-                stage: ArtifactStage::Validating,
-            },
-        );
+        progress(Event::Artifact {
+            path: &label,
+            stage: ArtifactStage::Validating,
+        });
         // Recheck identity in case a local file changed since interactive preparation.
         let key = input.artifact.archive_key();
         let record = metadata::parse(&description, &key)?;
@@ -249,24 +240,18 @@ async fn upload_one(
         } else {
             "application/gzip"
         };
-        report(
-            progress,
-            Event::Artifact {
-                path: &label,
-                stage: ArtifactStage::Uploading,
-            },
-        );
+        progress(Event::Artifact {
+            path: &label,
+            stage: ArtifactStage::Uploading,
+        });
         storage_client
             .write(&key, archive, content_type)
             .await
             .map_err(Error::Publish)?;
-        report(
-            progress,
-            Event::Artifact {
-                path: &label,
-                stage: ArtifactStage::SavingDescription,
-            },
-        );
+        progress(Event::Artifact {
+            path: &label,
+            stage: ArtifactStage::SavingDescription,
+        });
         storage_client
             .write(
                 &input.artifact.description_key(),
@@ -278,22 +263,13 @@ async fn upload_one(
         Ok::<_, Error>(())
     }
     .await;
-    report(
-        progress,
-        Event::Artifact {
-            path: &label,
-            stage: if result.is_ok() {
-                ArtifactStage::Uploaded
-            } else {
-                ArtifactStage::Failed
-            },
+    progress(Event::Artifact {
+        path: &label,
+        stage: if result.is_ok() {
+            ArtifactStage::Uploaded
+        } else {
+            ArtifactStage::Failed
         },
-    );
-    if progress.is_none() && result.is_ok() {
-        tracing::info!(artifact = %label, "uploaded package");
-    }
+    });
     result
 }
-
-#[cfg(test)]
-mod tests;

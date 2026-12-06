@@ -55,16 +55,3 @@ pub enum Event<'a> {
     RecordProcessed,
     Completed,
 }
-
-/// Receives repository events without imposing a terminal or rendering library.
-pub trait Observer {
-    fn observe(&self, event: Event<'_>);
-}
-
-pub type Reporter<'a> = Option<&'a dyn Observer>;
-
-pub(super) fn report(reporter: Reporter<'_>, event: Event<'_>) {
-    if let Some(reporter) = reporter {
-        reporter.observe(event);
-    }
-}

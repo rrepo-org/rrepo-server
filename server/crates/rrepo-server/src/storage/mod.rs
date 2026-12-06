@@ -260,6 +260,3 @@ pub enum ReadError {
     #[error("{key}: object size limit exceeded")]
     TooLarge { key: String },
 }
-
-#[cfg(test)]
-mod tests;

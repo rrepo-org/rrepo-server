@@ -33,7 +33,7 @@ async fn azure_uploads_mixed_batch_and_refreshes_affected_indexes() -> TestResul
         })
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(
-        upload(&fixture.storage_client, &inputs, false, None).await?,
+        upload(&fixture.storage_client, &inputs, false, &|_| {}).await?,
         inputs.len()
     );
     let indexes = check_uploaded(&fixture).await?;
@@ -71,7 +71,8 @@ async fn azure_deletes_selected_package_versions_together() -> TestResult {
         ("azidentity".into(), "1.2.0".parse()?),
     ];
     assert_eq!(
-        rrepo_server::repository::delete::delete(&fixture.storage_client, &selected, None).await?,
+        rrepo_server::repository::delete::delete(&fixture.storage_client, &selected, &|_| {})
+            .await?,
         3
     );
 
