@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use cliclack_file_autocompletion::FileAutocompleteExt;
 use rrepo_server::repository::{
     self,
     upload::{ArtifactKind, RequestedTarget, Upload},
@@ -75,8 +74,7 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
     }
     while manual {
         let path: String = cliclack::input("Package archive")
-            .placeholder("Path to archive (type to autocomplete)")
-            .file_autocomplete()
+            .placeholder("Type or paste the path to an archive")
             .validate(|value: &String| {
                 if Path::new(value).is_file() {
                     Ok(())

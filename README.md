@@ -267,7 +267,7 @@ from the current directory and two subdirectory levels below it. Build/output
 directories and Git-ignored files are included; hidden directories and directory
 symlinks are not traversed. Paths are sorted, with nothing selected initially:
 type to filter, Space to select, and Enter to continue. Choose "Enter another
-path manually" for files elsewhere, using filesystem autocomplete; when no
+path manually" to type or paste a file path; when no
 archives are discovered, path entry opens directly. The form then asks explicitly
 whether to allow replacement. Missing metadata is requested
 separately for each file; answers do not carry over to another archive. All files
@@ -367,7 +367,7 @@ docker run --rm --env-file storage.env \
 
 docker run --rm --env-file storage.env rrepo-server:dev delete package 1.0
 
-# Interactive path form; completion sees paths inside the container:
+# Interactive archive picker; paths refer to files inside the container:
 docker run --rm -it --env-file storage.env \
   --mount "type=bind,source=$PWD/packages,target=/packages,readonly" \
   rrepo-server:dev upload

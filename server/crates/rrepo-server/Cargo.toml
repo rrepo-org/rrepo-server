@@ -19,7 +19,6 @@ azure_storage_blob = "1.1"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 cliclack = "0.5"
-cliclack-file-autocompletion = "0.1"
 flate2 = "1"
 futures-util = "0.3"
 miette = { version = "7", features = ["fancy"] }
