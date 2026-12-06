@@ -267,7 +267,7 @@ async fn record(
         let bytes = rebuild::read_description(storage_client, artifact).await?;
         return rebuild::record(artifact, &bytes);
     }
-    let path = artifact.repository_path();
+    let path = artifact.archive_key();
     let bar = progress.map(|group| {
         let bar = group.add(cliclack::progress_bar(0).with_download_template());
         bar.start(format!("Downloading · {path}"));

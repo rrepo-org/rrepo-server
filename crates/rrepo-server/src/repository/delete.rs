@@ -10,17 +10,14 @@ use std::collections::BTreeSet;
 /// # Errors
 /// Returns storage failures and invalid repository paths.
 pub async fn choices(storage_client: &StorageClient) -> Result<Vec<(String, Version)>, Error> {
-    storage_client
-        .list_keys("packages/")
+    Ok(rebuild::inventory_all(storage_client)
         .await?
-        .iter()
-        .filter(|key| rebuild::is_archive(key))
-        .map(|key| {
-            Artifact::parse(key)
-                .map(|artifact| (artifact.package().to_owned(), artifact.version().clone()))
-        })
-        .collect::<Result<BTreeSet<_>, _>>()
-        .map(|packages| packages.into_iter().collect())
+        .into_values()
+        .flatten()
+        .map(|artifact| (artifact.package().to_owned(), artifact.version().clone()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
 }
 
 /// Selects all archives matching the requested package versions.
@@ -32,20 +29,14 @@ pub async fn select(
     storage_client: &StorageClient,
     packages: &[(String, Version)],
 ) -> Result<Vec<Artifact>, Error> {
-    storage_client
-        .list_keys("packages/")
+    Ok(rebuild::inventory_all(storage_client)
         .await?
-        .iter()
-        .filter(|key| rebuild::is_archive(key))
-        .map(|key| Artifact::parse(key))
-        .filter_map(|artifact| match artifact {
-            Ok(artifact) => packages
-                .iter()
-                .any(|(package, version)| {
-                    artifact.package() == package && artifact.version() == version
-                })
-                .then_some(Ok(artifact)),
-            Err(error) => Some(Err(error)),
+        .into_values()
+        .flatten()
+        .filter(|artifact| {
+            packages.iter().any(|(package, version)| {
+                artifact.package() == package && artifact.version() == version
+            })
         })
-        .collect::<Result<Vec<_>, Error>>()
+        .collect())
 }

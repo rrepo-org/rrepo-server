@@ -38,7 +38,7 @@ async fn renv_prefers_linux_binaries_and_falls_back_to_source() -> TestResult {
     let mut expected_built = None;
     for &(file, digest, description_digest, key, _, _) in BINARIES {
         // The build component in R's custom binary type cannot contain a period.
-        let key = key.replace("linux-ubuntu-24.04-x86_64", "linux-noble-x86_64");
+        let key = key.replace("linux/ubuntu-24.04-x86_64", "linux/noble-x86_64");
         let content_type = if std::path::Path::new(file)
             .extension()
             .is_some_and(|ext| ext == "zip")
@@ -51,14 +51,14 @@ async fn renv_prefers_linux_binaries_and_falls_back_to_source() -> TestResult {
             .storage_client
             .write(&key, fixture_bytes(file, digest)?, content_type)
             .await?;
-        if key.contains("linux-noble-x86_64/4.6/azidentity/1.2.0/") {
+        if key.contains("linux/noble-x86_64/contrib/4.6/azidentity_1.2.0") {
             let bytes = fixture_bytes(&format!("{file}.DESCRIPTION"), description_digest)?;
             let description = r_description::Description::parse_utf8(&bytes)?;
             expected_built = description.built().map(|value| value.as_str().to_owned());
         }
     }
     assert_eq!(
-        fixture.storage_client.list_keys("packages/").await?.len(),
+        fixture.storage_client.list_keys("").await?.len(),
         SOURCES.len() + BINARIES.len()
     );
     let network = format!("rrepo-renv-{}", uuid::Uuid::new_v4());

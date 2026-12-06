@@ -29,7 +29,7 @@ pub async fn inventory(
     target: &Target,
 ) -> Result<Vec<Artifact>, Error> {
     storage_client
-        .list_keys(&format!("packages/{}/", target.directory()))
+        .list_keys(&format!("{}/", target.directory()))
         .await?
         .into_iter()
         .collect::<BTreeSet<_>>()
@@ -46,13 +46,12 @@ pub async fn inventory(
 pub async fn inventory_all(
     storage_client: &StorageClient,
 ) -> Result<BTreeMap<Target, Vec<Artifact>>, Error> {
-    let (packages, indexes) = tokio::try_join!(
-        storage_client.list_keys("packages/"),
-        storage_client.list_keys("indexes/"),
+    let (sources, binaries) = tokio::try_join!(
+        storage_client.list_keys("src/contrib/"),
+        storage_client.list_keys("bin/"),
     )?;
-    let targets = packages
-        .into_iter()
-        .collect::<BTreeSet<_>>()
+    let keys: BTreeSet<_> = sources.into_iter().chain(binaries).collect();
+    let targets = keys
         .iter()
         .filter(|key| is_archive(key))
         .map(|key| Artifact::parse(key))
@@ -68,13 +67,12 @@ pub async fn inventory_all(
             },
         )?;
     // Existing indexes also identify targets whose last archive was removed.
-    Ok(indexes
+    Ok(keys
         .iter()
         .filter_map(|key| {
-            let directory = key.strip_prefix("indexes/")?;
-            let directory = directory
+            let directory = key
                 .strip_suffix("/PACKAGES")
-                .or_else(|| directory.strip_suffix("/PACKAGES.gz"))?;
+                .or_else(|| key.strip_suffix("/PACKAGES.gz"))?;
             Target::parse_directory(directory)
         })
         .fold(targets, |mut targets, target| {

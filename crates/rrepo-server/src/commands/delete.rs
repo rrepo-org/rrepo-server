@@ -169,7 +169,7 @@ async fn delete_artifact(
     artifact: &Artifact,
     progress: Option<&MultiProgress>,
 ) -> Result<(), RepositoryError> {
-    let path = artifact.repository_path();
+    let path = artifact.archive_key();
     let bar = progress.map(|group| {
         let bar = group.add(cliclack::spinner());
         bar.start(format!("Deleting archive · {path}"));

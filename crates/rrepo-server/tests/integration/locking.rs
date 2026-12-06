@@ -82,7 +82,7 @@ async fn check_rebuild_waiting(fixture: &Fixture) -> TestResult {
     // HTTP serves normally even with an abandoned writer lock.
     storage_client
         .write(
-            "indexes/source/PACKAGES",
+            "src/contrib/PACKAGES",
             b"existing index".to_vec(),
             "text/plain",
         )
@@ -106,7 +106,7 @@ async fn check_rebuild_waiting(fixture: &Fixture) -> TestResult {
     let mut child = command.spawn()?;
     assert!(timeout(Duration::from_secs(1), child.wait()).await.is_err());
     assert_eq!(
-        fixture.read("indexes/source/PACKAGES").await?,
+        fixture.read("src/contrib/PACKAGES").await?,
         b"existing index"
     );
     assert_eq!(
@@ -126,7 +126,7 @@ async fn check_rebuild_waiting(fixture: &Fixture) -> TestResult {
     let output = fixture.command().arg("unlock").output().await?;
     assert!(output.status.success());
     fixture.rebuild(false, true).await?;
-    assert!(fixture.read("indexes/source/PACKAGES").await?.is_empty());
+    assert!(fixture.read("src/contrib/PACKAGES").await?.is_empty());
     assert!(lock::owner(storage_client).await?.is_none());
     lock::unlock(storage_client).await?;
     Ok(())

@@ -48,7 +48,7 @@ async fn azure_deletes_selected_package_versions() -> TestResult {
     }
     let &(file, digest, _, binary_key, _, prefix) = BINARIES
         .iter()
-        .find(|row| row.3.contains("/azidentity/1.2.0/"))
+        .find(|row| row.3.contains("/azidentity_1.2.0"))
         .unwrap();
     fixture
         .storage_client
@@ -77,15 +77,15 @@ async fn azure_deletes_selected_package_versions() -> TestResult {
 
     let after = fixture.snapshot().await?;
     for (key, etag) in &before {
-        if key.contains("/isocurrencies/0.1.0/") || key.contains("/azidentity/1.2.0/") {
+        if key.contains("/isocurrencies_0.1.0") || key.contains("/azidentity_1.2.0") {
             assert!(!after.contains_key(key), "{key} survived deletion");
-        } else if key.starts_with("packages/") {
+        } else if !key.contains("/PACKAGES") {
             assert_eq!(after.get(key), Some(etag), "{key} should not change");
         }
     }
     let indexes = BTreeMap::from([
         (
-            "indexes/source".into(),
+            "src/contrib".into(),
             vec![
                 "sentry.sdk_0.1.1.tar.gz".into(),
                 "azidentity_1.1.0.tar.gz".into(),
@@ -146,14 +146,14 @@ async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
     run_after_unlock(&fixture, &cli, &["delete", "isocurrencies", "0.1.0"]).await?;
     let after = fixture.snapshot().await?;
     for (key, etag) in &before {
-        if key.starts_with("packages/binary/") || key.starts_with("indexes/binary/") {
+        if key.starts_with("bin/") {
             assert_eq!(after.get(key), Some(etag), "{key}");
         }
     }
     assert!(!after.contains_key(SOURCES[1].2));
     assert!(!after.contains_key(SOURCES[1].3));
     indexes
-        .get_mut("indexes/source")
+        .get_mut("src/contrib")
         .unwrap()
         .retain(|file| file != "isocurrencies_0.1.0.tar.gz");
     check_indexes(&fixture, &indexes).await?;
@@ -162,12 +162,12 @@ async fn azure_ci_image_uploads_and_deletes_packages() -> TestResult {
         let before = fixture.snapshot().await?;
         run(&cli, &["delete", "azidentity", version], true).await?;
         let after = fixture.snapshot().await?;
-        let removed = format!("/azidentity/{version}/");
+        let removed = format!("/azidentity_{version}");
         assert!(before.keys().any(|key| key.contains(&removed)));
         for (key, etag) in &before {
             if key.contains(&removed) {
                 assert!(!after.contains_key(key), "{key} survived deletion");
-            } else if key.starts_with("packages/") {
+            } else if !key.contains("/PACKAGES") {
                 assert_eq!(after.get(key), Some(etag), "{key}");
             }
         }
@@ -296,17 +296,24 @@ async fn check_uploaded(fixture: &Fixture) -> TestResult<BTreeMap<String, Vec<St
             r_archive::package_description(&archive, package)?
         );
         indexes
-            .entry("indexes/source".into())
+            .entry("src/contrib".into())
             .or_insert_with(Vec::new)
             .push(file.into());
     }
     for &(file, digest, description_digest, key, _, prefix) in BINARIES {
-        let key = key.replace("linux-ubuntu-24.04-", "linux-noble-");
-        let prefix = prefix.replace("linux-ubuntu-24.04-", "linux-noble-");
+        let key = key.replace("linux/ubuntu-24.04-", "linux/noble-");
+        let prefix = prefix.replace("linux/ubuntu-24.04-", "linux/noble-");
         assert_eq!(fixture.read(&key).await?, fixture_bytes(file, digest)?);
         let (directory, filename) = key.rsplit_once('/').unwrap();
+        let stem = filename
+            .strip_suffix(".tar.gz")
+            .or_else(|| filename.strip_suffix(".tgz"))
+            .or_else(|| filename.strip_suffix(".zip"))
+            .unwrap();
         assert_eq!(
-            fixture.read(&format!("{directory}/DESCRIPTION")).await?,
+            fixture
+                .read(&format!("{directory}/{stem}.DESCRIPTION"))
+                .await?,
             fixture_bytes(&format!("{file}.DESCRIPTION"), description_digest)?
         );
         indexes
@@ -315,8 +322,8 @@ async fn check_uploaded(fixture: &Fixture) -> TestResult<BTreeMap<String, Vec<St
             .push(filename.into());
     }
     assert_eq!(
-        fixture.storage_client.list_keys("packages/").await?.len(),
-        2 * (SOURCES.len() + BINARIES.len())
+        fixture.storage_client.list_keys("").await?.len(),
+        2 * (SOURCES.len() + BINARIES.len() + indexes.len())
     );
     Ok(indexes)
 }
@@ -364,7 +371,8 @@ async fn check_replacement(fixture: &Fixture, cli: &ContainerAsync<GenericImage>
     assert_eq!(fixture.read(description_key).await?, description);
     let after = fixture.snapshot().await?;
     for (object, etag) in &before {
-        if object == key || object == description_key || object.starts_with("indexes/source/") {
+        if object == key || object == description_key || object.starts_with("src/contrib/PACKAGES")
+        {
             assert_ne!(
                 after.get(object),
                 Some(etag),

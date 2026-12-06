@@ -144,7 +144,7 @@ async fn assert_download(
 async fn check_rejected_paths(http: &Client, base: &str) -> TestResult {
     for path in [
         "/blobs",
-        "/blobs/indexes/source/PACKAGES",
+        "/blobs/src/contrib/PACKAGES",
         "/src/contrib/DESCRIPTION",
         "/src/contrib/sentry.sdk_0.1.1.zip",
         "/bin/windows/contrib/4.5/sentry.sdk_0.1.1.tgz",
