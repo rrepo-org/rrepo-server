@@ -131,8 +131,10 @@ fn prepare_file(path: &Path, mut requested: RequestedTarget) -> Result<Upload, E
                     }
                     "platform" => requested.platform = Some(cliclack::input(label).interact()?),
                     "linux-distro" => {
+                        let directory = std::env::current_dir()?;
+                        let relative_path = path.strip_prefix(&directory).unwrap_or(path);
                         requested.linux_distro = Some(
-                            cliclack::select("Linux distro")
+                            cliclack::select(format!("Linux distro — {}", relative_path.display()))
                                 .item("resolute", "Ubuntu 26.04 LTS", "Resolute")
                                 .item("noble", "Ubuntu 24.04 LTS", "Noble")
                                 .item("jammy", "Ubuntu 22.04 LTS", "Jammy")
