@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use rrepo_server::storage::{self, AzureCredential, Storage};
+use rrepo_server::storage::{self, Storage};
 use url::Url;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -30,9 +30,6 @@ pub(crate) struct Args {
     /// Azure storage account name (not a tenant or subscription).
     #[arg(long, env = "RREPO_AZURE_STORAGE_ACCOUNT")]
     azure_storage_account: Option<String>,
-    /// Azure SDK credential; defaults to managed identity.
-    #[arg(long, env = "RREPO_AZURE_CREDENTIAL", value_enum)]
-    azure_credential: Option<AzureCredential>,
     /// Additional trusted PEM certificate for a custom Azure endpoint.
     #[arg(long, env = "RREPO_AZURE_CA_CERT")]
     azure_ca_cert: Option<PathBuf>,
@@ -91,10 +88,7 @@ impl Args {
                 }
             }
             Provider::S3 => {
-                if self.azure_storage_account.is_some()
-                    || self.azure_credential.is_some()
-                    || self.azure_ca_cert.is_some()
-                {
+                if self.azure_storage_account.is_some() || self.azure_ca_cert.is_some() {
                     return Err(ConfigError("Azure options require --storage azure"));
                 }
             }
@@ -119,7 +113,6 @@ impl Args {
                 Ok(storage::azure_client(
                     endpoint,
                     &self.bucket,
-                    self.azure_credential.unwrap_or_default(),
                     self.azure_ca_cert.as_deref(),
                 )?)
             }

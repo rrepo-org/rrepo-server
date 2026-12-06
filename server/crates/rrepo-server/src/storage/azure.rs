@@ -1,12 +1,7 @@
 use std::{path::Path, sync::Arc};
 
-use azure_core::{
-    credentials::TokenCredential,
-    http::{ClientOptions, Transport},
-};
-use azure_identity::{
-    DeveloperToolsCredential, ManagedIdentityCredential, WorkloadIdentityCredential,
-};
+use azure_core::http::{ClientOptions, Transport};
+use azure_identity::ManagedIdentityCredential;
 use azure_storage_blob::{
     BlobContainerClient, BlobContainerClientOptions,
     models::{
@@ -19,16 +14,7 @@ use url::Url;
 
 use super::{Download, Error, Properties, Storage};
 
-/// SDK credential to use for Azure. Credential discovery stays inside the SDK.
-#[derive(Clone, Copy, clap::ValueEnum, Default)]
-pub enum AzureCredential {
-    #[default]
-    ManagedIdentity,
-    DeveloperTools,
-    WorkloadIdentity,
-}
-
-/// Connects to a blob container using an Azure Identity credential.
+/// Connects to a blob container using managed identity.
 /// The endpoint is the storage service URL, including Azurite's account path.
 ///
 /// # Errors
@@ -36,7 +22,6 @@ pub enum AzureCredential {
 pub fn azure_client(
     mut endpoint: Url,
     bucket: &str,
-    credential: AzureCredential,
     ca_cert: Option<&Path>,
 ) -> Result<Storage, Error> {
     endpoint
@@ -44,11 +29,7 @@ pub fn azure_client(
         .map_err(|()| Error::new("invalid Azure endpoint"))?
         .pop_if_empty()
         .push(bucket);
-    let credential: Arc<dyn TokenCredential> = match credential {
-        AzureCredential::ManagedIdentity => ManagedIdentityCredential::new(None)?,
-        AzureCredential::DeveloperTools => DeveloperToolsCredential::new(None)?,
-        AzureCredential::WorkloadIdentity => WorkloadIdentityCredential::new(None)?,
-    };
+    let credential = ManagedIdentityCredential::new(None)?;
     let options = if let Some(path) = ca_cert {
         let pem = std::fs::read(path).map_err(Error::new)?;
         let certificate = reqwest::Certificate::from_pem(&pem).map_err(Error::new)?;

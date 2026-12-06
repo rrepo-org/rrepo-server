@@ -8,7 +8,7 @@ use std::{pin::Pin, sync::Arc};
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt};
 
-pub use azure::{AzureCredential, azure_client};
+pub use azure::azure_client;
 pub use s3::s3_client;
 
 /// A configured backend, bound to one bucket or blob container.

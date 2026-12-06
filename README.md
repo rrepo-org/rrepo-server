@@ -32,23 +32,17 @@ come from that provider's SDK.
 | `--bucket` | `RREPO_BUCKET` | Existing Azure blob container or S3 bucket (required) |
 | `--endpoint` | `RREPO_ENDPOINT` | Optional service URL override; include the account path for Azurite |
 | `--azure-storage-account` | `RREPO_AZURE_STORAGE_ACCOUNT` | Azure storage account name (required for Azure) |
-| `--azure-credential` | `RREPO_AZURE_CREDENTIAL` | `managed-identity` (default), `developer-tools`, or `workload-identity` |
 | `--azure-ca-cert` | `RREPO_AZURE_CA_CERT` | Optional additional trusted PEM certificate for a custom Azure endpoint |
 | `--s3-force-path-style` | `RREPO_S3_FORCE_PATH_STYLE` | Path-style S3 addressing for an emulator or compatible service |
 | `--listen` | `RREPO_LISTEN` | HTTP address, defaults to `127.0.0.1:8080` |
 
-Azure uses `azure_identity` 1.0 credential implementations. Managed identity is
-the default for deployment; `developer-tools` uses developer logins such as
-Azure CLI, and `workload-identity` uses the SDK's workload identity environment
-configuration. The public Azure service endpoint is derived from the storage
-account unless overridden. Entra authentication requires HTTPS.
+Azure uses `azure_identity` 1.0's `ManagedIdentityCredential` directly. Run it
+on an Azure host with managed identity enabled. The public Azure service endpoint
+is derived from the storage account unless overridden. Entra authentication
+requires HTTPS. Local integration tests simulate the identity endpoint.
 
 ```sh
 rrepo-server --storage azure --azure-storage-account mypackages --bucket cran
-
-# Developer login already established with Azure CLI or another supported tool.
-rrepo-server --storage azure --azure-storage-account mypackages --bucket cran \
-  --azure-credential developer-tools
 ```
 
 S3 uses the AWS SDK's normal credential and region provider chains, including
