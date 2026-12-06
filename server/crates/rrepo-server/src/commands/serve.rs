@@ -2,13 +2,13 @@ use crate::{Error, connection::RepositoryConfig};
 use tokio::net::TcpListener;
 
 pub(crate) async fn run(
-    connection: Option<RepositoryConfig>,
+    repository_config: Option<RepositoryConfig>,
     listen: std::net::SocketAddr,
 ) -> Result<(), Error> {
-    let connection = connection.ok_or_else(|| {
+    let repository_config = repository_config.ok_or_else(|| {
         Error::InputRequired("serve requires explicit connection settings".into())
     })?;
-    let container = connection.connect().await?;
+    let container = repository_config.connect().await?;
     container.check_access().await?;
     let listener = TcpListener::bind(listen).await?;
     #[cfg(unix)]
@@ -22,7 +22,7 @@ pub(crate) async fn run(
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
     };
-    tracing::info!(address = %listener.local_addr()?, bucket = connection.bucket(), "serving read-only blobs");
+    tracing::info!(address = %listener.local_addr()?, bucket = repository_config.bucket(), "serving read-only blobs");
     axum::serve(listener, rrepo_server::router(container))
         .with_graceful_shutdown(shutdown)
         .await?;

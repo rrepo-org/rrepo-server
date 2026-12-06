@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub(crate) async fn run(
-    connection: Option<RepositoryConfig>,
+    repository_config: Option<RepositoryConfig>,
     options: UploadArgs,
 ) -> Result<(), Error> {
     if interactive() {
@@ -20,7 +20,8 @@ pub(crate) async fn run(
     }
     let mut progress = None;
     let result = super::interruptible(async {
-        let connection = tokio::task::spawn_blocking(move || resolve(connection)).await??;
+        let repository_config =
+            tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
         if interactive() {
             progress = Some(cliclack::progress_bar(1));
@@ -29,7 +30,7 @@ pub(crate) async fn run(
         if let Some(progress) = progress {
             progress.start("Connecting to repository");
         }
-        let storage = connect(connection).await?;
+        let storage = connect(repository_config).await?;
 
         let count = repository::upload::upload(&storage, &inputs, force, progress).await?;
         if let Some(progress) = progress {

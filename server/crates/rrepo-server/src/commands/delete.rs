@@ -8,7 +8,7 @@ use crate::{
 };
 
 pub(crate) async fn run(
-    connection: Option<RepositoryConfig>,
+    repository_config: Option<RepositoryConfig>,
     package: Option<String>,
     version: Option<Version>,
 ) -> Result<(), Error> {
@@ -17,13 +17,14 @@ pub(crate) async fn run(
     }
     let mut progress = None;
     let result = super::interruptible(async {
-        let connection = tokio::task::spawn_blocking(move || resolve(connection)).await??;
+        let repository_config =
+            tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
         if (package.is_none() || version.is_none()) && !interactive() {
             return Err(Error::InputRequired(
                 "delete requires a package name and version".into(),
             ));
         }
-        let storage = connect(connection).await?;
+        let storage = connect(repository_config).await?;
 
         let packages = if let (Some(package), Some(version)) = (package, version) {
             vec![(package, version)]

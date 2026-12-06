@@ -4,13 +4,14 @@ use crate::{
     connection::{RepositoryConfig, connect, resolve},
 };
 
-pub(crate) async fn run(connection: Option<RepositoryConfig>) -> Result<(), Error> {
+pub(crate) async fn run(repository_config: Option<RepositoryConfig>) -> Result<(), Error> {
     if interactive() {
         cliclack::intro("Clear writer lock")?;
     }
     let result = super::interruptible(async {
-        let connection = tokio::task::spawn_blocking(move || resolve(connection)).await??;
-        let container = connect(connection).await?;
+        let repository_config =
+            tokio::task::spawn_blocking(move || resolve(repository_config)).await??;
+        let container = connect(repository_config).await?;
 
         rrepo_server::repository::lock::unlock(&container).await?;
         tracing::info!("writer lock cleared");
