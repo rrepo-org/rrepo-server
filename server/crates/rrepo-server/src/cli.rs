@@ -81,7 +81,7 @@ pub(crate) enum Command {
     },
 }
 
-#[derive(Clone, clap::Args)]
+#[derive(clap::Args)]
 pub(crate) struct UploadArgs {
     /// One local package archive. Omit to select multiple files interactively.
     pub(crate) file: Option<PathBuf>,

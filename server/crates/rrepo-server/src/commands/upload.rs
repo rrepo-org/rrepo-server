@@ -7,18 +7,19 @@ use rrepo_server::repository::{
 
 use crate::{
     Error,
-    cli::{self, Args, UploadArgs},
+    cli::{self, Connection, UploadArgs},
     connections::connect,
 };
 
-pub(crate) async fn run(args: Args, options: UploadArgs) -> Result<(), Error> {
+pub(crate) async fn run(connection: Connection, options: UploadArgs) -> Result<(), Error> {
     let interactive = crate::cli::interactive();
     if interactive {
         cliclack::intro("Upload packages")?;
     }
     let mut progress = None;
     let result = super::interruptible(async {
-        let args = tokio::task::spawn_blocking(move || crate::connections::resolve(args)).await??;
+        let connection =
+            tokio::task::spawn_blocking(move || crate::connections::resolve(connection)).await??;
         let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
         if cli::interactive() {
             progress = Some(cliclack::progress_bar(1));
@@ -27,7 +28,14 @@ pub(crate) async fn run(args: Args, options: UploadArgs) -> Result<(), Error> {
         if let Some(progress) = progress {
             progress.start("Connecting to repository");
         }
-        let storage = connect(&args).await?;
+        let storage = connect(&connection).await?;
+        if interactive
+            && let Err(error) =
+                tokio::task::spawn_blocking(move || crate::connections::remember(connection))
+                    .await?
+        {
+            tracing::warn!(%error, "could not save recent connection");
+        }
         let count = repository::upload::upload(&storage, &inputs, force, progress).await?;
         if let Some(progress) = progress {
             progress.stop(format!(

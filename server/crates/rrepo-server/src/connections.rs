@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error,
-    cli::{self, Args, Command, Connection, Provider},
+    cli::{self, Connection, Provider},
     storage::Storage,
 };
 
@@ -42,19 +42,19 @@ fn read(path: &Path) -> Result<History, Error> {
     Ok(history)
 }
 
-pub(crate) fn resolve(mut args: Args) -> Result<Args, Error> {
-    let missing = args.connection.storage.is_none()
-        || args.connection.bucket.is_none()
-        || (args.connection.storage == Some(Provider::Azure)
-            && args.connection.azure_storage_account.is_none());
-    if !missing || !cli::interactive() || matches!(args.command, Command::Serve) {
-        args.connection.validate()?;
-        return Ok(args);
+pub(crate) fn resolve(mut connection: Connection) -> Result<Connection, Error> {
+    let missing = connection.storage.is_none()
+        || connection.bucket.is_none()
+        || (connection.storage == Some(Provider::Azure)
+            && connection.azure_storage_account.is_none());
+    if !missing || !cli::interactive() {
+        connection.validate()?;
+        return Ok(connection);
     }
 
     // Explicit flags and environment values never pick up fields from a recent connection.
-    if args.connection == Connection::default() {
-        let history = read(&path()?)?;
+    if connection == Connection::default() {
+        let mut history = read(&path()?)?;
         if !history.connections.is_empty() {
             let mut select = cliclack::select("Which repository?")
                 .filter_mode()
@@ -67,16 +67,16 @@ pub(crate) fn resolve(mut args: Args) -> Result<Args, Error> {
                 );
             }
             if let Some(index) = select.item(None, "New connection…", "").interact()? {
-                args.connection = history.connections[index].clone();
-                return Ok(args);
+                connection = history.connections.remove(index);
+                return Ok(connection);
             }
         }
-        prompt(&mut args.connection, true)?;
+        prompt(&mut connection, true)?;
     } else {
-        prompt(&mut args.connection, false)?;
+        prompt(&mut connection, false)?;
     }
-    args.connection.validate()?;
-    Ok(args)
+    connection.validate()?;
+    Ok(connection)
 }
 
 fn label(connection: &Connection) -> String {
@@ -152,9 +152,8 @@ fn prompt(connection: &mut Connection, new: bool) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn remember(connection: &Connection) -> Result<(), Error> {
+pub(crate) fn remember(mut connection: Connection) -> Result<(), Error> {
     connection.validate()?;
-    let mut connection = connection.clone();
     if let Some(cert) = &connection.azure_ca_cert {
         connection.azure_ca_cert = Some(std::fs::canonicalize(cert)?);
     }
@@ -175,16 +174,10 @@ pub(crate) fn remember(connection: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) async fn connect(args: &Args) -> Result<Storage, Error> {
-    args.connection.validate()?;
-    let container = args.connection.connect().await?;
+pub(crate) async fn connect(connection: &Connection) -> Result<Storage, Error> {
+    connection.validate()?;
+    let container = connection.connect().await?;
     container.check_access().await?;
-    if cli::interactive() && !matches!(args.command, Command::Serve) {
-        let connection = args.connection.clone();
-        if let Err(error) = tokio::task::spawn_blocking(move || remember(&connection)).await? {
-            tracing::warn!(%error, "could not save recent connection");
-        }
-    }
     Ok(container)
 }
 

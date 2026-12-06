@@ -3,12 +3,12 @@ use rrepo_server::repository;
 
 use crate::{
     Error,
-    cli::{self, Args},
+    cli::{self, Connection},
     connections::connect,
 };
 
 pub(crate) async fn run(
-    args: Args,
+    connection: Connection,
     package: Option<String>,
     version: Option<Version>,
 ) -> Result<(), Error> {
@@ -18,13 +18,21 @@ pub(crate) async fn run(
     }
     let mut progress = None;
     let result = super::interruptible(async {
-        let args = tokio::task::spawn_blocking(move || crate::connections::resolve(args)).await??;
+        let connection =
+            tokio::task::spawn_blocking(move || crate::connections::resolve(connection)).await??;
         if (package.is_none() || version.is_none()) && !cli::interactive() {
             return Err(Error::InputRequired(
                 "delete requires a package name and version".into(),
             ));
         }
-        let storage = connect(&args).await?;
+        let storage = connect(&connection).await?;
+        if interactive
+            && let Err(error) =
+                tokio::task::spawn_blocking(move || crate::connections::remember(connection))
+                    .await?
+        {
+            tracing::warn!(%error, "could not save recent connection");
+        }
         let packages = if let (Some(package), Some(version)) = (package, version) {
             vec![(package, version)]
         } else {

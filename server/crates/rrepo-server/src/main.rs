@@ -13,8 +13,12 @@ use error::Error;
 
 #[tokio::main]
 async fn main() -> miette::Result<ExitCode> {
-    let args = Args::parse();
-    let default_filter = match &args.command {
+    let Args {
+        command,
+        connection,
+        listen,
+    } = Args::parse();
+    let default_filter = match &command {
         Command::Upload(_) | Command::Delete { .. } if cli::interactive() => "warn",
         _ => "rrepo_server=info",
     };
@@ -24,21 +28,14 @@ async fn main() -> miette::Result<ExitCode> {
                 .unwrap_or_else(|_| default_filter.into()),
         )
         .init();
-    let result = match &args.command {
-        Command::Serve => commands::serve::run(&args).await,
-        Command::Rebuild { full } => {
-            let full = *full;
-            commands::rebuild::run(args, full).await
-        }
-        Command::Lock => commands::lock::run(args).await,
-        Command::Unlock => commands::unlock::run(args).await,
-        Command::Upload(options) => {
-            let options = options.clone();
-            commands::upload::run(args, options).await
-        }
+    let result = match command {
+        Command::Serve => commands::serve::run(connection, listen).await,
+        Command::Rebuild { full } => commands::rebuild::run(connection, full).await,
+        Command::Lock => commands::lock::run(connection).await,
+        Command::Unlock => commands::unlock::run(connection).await,
+        Command::Upload(options) => commands::upload::run(connection, options).await,
         Command::Delete { package, version } => {
-            let (package, version) = (package.clone(), version.clone());
-            commands::delete::run(args, package, version).await
+            commands::delete::run(connection, package, version).await
         }
     };
     match result {
