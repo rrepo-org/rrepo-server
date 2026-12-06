@@ -1,3 +1,4 @@
+use crate::storage::Storage;
 use axum::{
     Router,
     extract::{Path, State},
@@ -5,12 +6,11 @@ use axum::{
     response::Response,
     routing::{MethodRouter, get},
 };
-use azure_storage_blobs::prelude::ContainerClient;
 
 use super::{ReadError, blob_response};
 use crate::repository::{IndexFormat, Platform, RSeries, Target};
 
-pub(super) fn routes() -> Router<ContainerClient> {
+pub(super) fn routes() -> Router<Storage> {
     Router::new()
         .route("/src/contrib/PACKAGES", source(IndexFormat::Plain))
         .route("/src/contrib/PACKAGES.gz", source(IndexFormat::Gzip))
@@ -52,19 +52,17 @@ pub(super) fn routes() -> Router<ContainerClient> {
         )
 }
 
-fn source(format: IndexFormat) -> MethodRouter<ContainerClient> {
+fn source(format: IndexFormat) -> MethodRouter<Storage> {
     get(
-        move |State(container): State<ContainerClient>, method: Method| async move {
+        move |State(container): State<Storage>, method: Method| async move {
             response(&container, Target::Source, format, method).await
         },
     )
 }
 
-fn windows(format: IndexFormat) -> MethodRouter<ContainerClient> {
+fn windows(format: IndexFormat) -> MethodRouter<Storage> {
     get(
-        move |State(container): State<ContainerClient>,
-              Path(series): Path<String>,
-              method: Method| async move {
+        move |State(container): State<Storage>, Path(series): Path<String>, method: Method| async move {
             let target = Target::Windows {
                 r_series: RSeries::parse(&series).ok_or(ReadError::NotFound)?,
             };
@@ -73,12 +71,9 @@ fn windows(format: IndexFormat) -> MethodRouter<ContainerClient> {
     )
 }
 
-fn platform(
-    target: fn(Platform, RSeries) -> Target,
-    format: IndexFormat,
-) -> MethodRouter<ContainerClient> {
+fn platform(target: fn(Platform, RSeries) -> Target, format: IndexFormat) -> MethodRouter<Storage> {
     get(
-        move |State(container): State<ContainerClient>,
+        move |State(container): State<Storage>,
               Path((platform, series)): Path<(String, String)>,
               method: Method| async move {
             let target = target(
@@ -91,7 +86,7 @@ fn platform(
 }
 
 async fn response(
-    container: &ContainerClient,
+    container: &Storage,
     target: Target,
     format: IndexFormat,
     method: Method,

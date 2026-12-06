@@ -1,0 +1,170 @@
+use std::{path::Path, sync::Arc};
+
+use azure_core::{
+    credentials::TokenCredential,
+    http::{ClientOptions, Transport},
+};
+use azure_identity::{
+    DeveloperToolsCredential, ManagedIdentityCredential, WorkloadIdentityCredential,
+};
+use azure_storage_blob::{
+    BlobContainerClient, BlobContainerClientOptions,
+    models::{
+        BlobClientDownloadOptions, BlobClientGetPropertiesResultHeaders, BlobClientUploadOptions,
+        BlobContainerClientListBlobsOptions,
+    },
+};
+use futures_util::TryStreamExt;
+use url::Url;
+
+use super::{Download, Error, Properties, Storage};
+
+/// SDK credential to use for Azure. Credential discovery stays inside the SDK.
+#[derive(Clone, Copy, clap::ValueEnum, Default)]
+pub enum AzureCredential {
+    #[default]
+    ManagedIdentity,
+    DeveloperTools,
+    WorkloadIdentity,
+}
+
+/// Connects to a blob container using an Azure Identity credential.
+/// The endpoint is the storage service URL, including Azurite's account path.
+///
+/// # Errors
+/// Returns invalid endpoint, certificate, or credential configuration errors.
+pub fn azure_client(
+    mut endpoint: Url,
+    bucket: &str,
+    credential: AzureCredential,
+    ca_cert: Option<&Path>,
+) -> Result<Storage, Error> {
+    endpoint
+        .path_segments_mut()
+        .map_err(|()| Error::new("invalid Azure endpoint"))?
+        .pop_if_empty()
+        .push(bucket);
+    let credential: Arc<dyn TokenCredential> = match credential {
+        AzureCredential::ManagedIdentity => ManagedIdentityCredential::new(None)?,
+        AzureCredential::DeveloperTools => DeveloperToolsCredential::new(None)?,
+        AzureCredential::WorkloadIdentity => WorkloadIdentityCredential::new(None)?,
+    };
+    let options = if let Some(path) = ca_cert {
+        let pem = std::fs::read(path).map_err(Error::new)?;
+        let certificate = reqwest::Certificate::from_pem(&pem).map_err(Error::new)?;
+        let transport = reqwest::Client::builder()
+            .tls_certs_merge([certificate])
+            .no_gzip()
+            .no_deflate()
+            .no_brotli()
+            .no_zstd()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(Error::new)?;
+        Some(BlobContainerClientOptions {
+            client_options: ClientOptions {
+                transport: Some(Transport::new(Arc::new(transport))),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    } else {
+        None
+    };
+    Ok(Storage::Azure(Arc::new(BlobContainerClient::new(
+        endpoint,
+        Some(credential),
+        options,
+    )?)))
+}
+
+impl From<azure_core::Error> for Error {
+    fn from(source: azure_core::Error) -> Self {
+        Self {
+            status: source.http_status().map(u16::from),
+            source: Box::new(source),
+        }
+    }
+}
+
+pub(super) async fn check_access(client: &BlobContainerClient) -> Result<(), Error> {
+    client.get_properties(None).await?;
+    Ok(())
+}
+
+pub(super) async fn list_keys(
+    client: &BlobContainerClient,
+    prefix: &str,
+) -> Result<Vec<String>, Error> {
+    let mut pages = client
+        .list_blobs(Some(BlobContainerClientListBlobsOptions {
+            prefix: Some(prefix.to_owned()),
+            ..Default::default()
+        }))?
+        .into_pages();
+    let mut keys = Vec::new();
+    while let Some(page) = pages.try_next().await? {
+        for item in page.into_model()?.blob_items {
+            keys.push(
+                item.name
+                    .ok_or_else(|| Error::new("Azure returned an object without a name"))?,
+            );
+        }
+    }
+    Ok(keys)
+}
+
+pub(super) async fn properties(
+    client: &BlobContainerClient,
+    key: &str,
+) -> Result<Properties, Error> {
+    let response = client.blob_client(key).get_properties(None).await?;
+    Ok(Properties {
+        content_length: response
+            .content_length()?
+            .ok_or_else(|| Error::new("Azure omitted content length"))?,
+        content_type: response
+            .content_type()?
+            .unwrap_or_else(|| "application/octet-stream".into()),
+        etag: response
+            .etag()?
+            .ok_or_else(|| Error::new("Azure omitted ETag"))?
+            .to_string(),
+    })
+}
+
+pub(super) async fn download(
+    client: &BlobContainerClient,
+    key: &str,
+    etag: String,
+) -> Result<Download, Error> {
+    let response = client
+        .blob_client(key)
+        .download(Some(BlobClientDownloadOptions {
+            if_match: Some(etag.into()),
+            ..Default::default()
+        }))
+        .await?;
+    Ok(Box::pin(response.body.map_err(Error::from)))
+}
+
+pub(super) async fn write(
+    client: &BlobContainerClient,
+    key: &str,
+    bytes: Vec<u8>,
+    content_type: &str,
+) -> Result<(), Error> {
+    client
+        .blob_client(key)
+        .upload(
+            bytes::Bytes::from(bytes).into(),
+            Some(BlobClientUploadOptions {
+                blob_content_type: Some(content_type.to_owned()),
+                ..Default::default()
+            }),
+        )
+        .await?;
+    Ok(())
+}

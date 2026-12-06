@@ -3,8 +3,7 @@
 mod index;
 mod layout;
 
-use azure_core::error::ErrorKind;
-use azure_storage_blobs::prelude::ContainerClient;
+use crate::storage::Storage;
 
 use crate::storage;
 use layout::SourceArtifact;
@@ -18,7 +17,7 @@ const MAX_DESCRIPTION: u64 = 1024 * 1024;
 pub enum RebuildError {
     /// Storage transport or service failure.
     #[error(transparent)]
-    Storage(#[from] azure_core::Error),
+    Storage(#[from] storage::Error),
     /// A required sidecar is absent.
     #[error("{0} is missing; run rebuild --full")]
     MissingDescription(String),
@@ -49,8 +48,8 @@ fn invalid(key: &str, reason: impl std::fmt::Display) -> RebuildError {
     }
 }
 
-async fn inventory(container: &ContainerClient) -> Result<Vec<SourceArtifact>, RebuildError> {
-    let mut keys = storage::list_keys(container, "packages/source/").await?;
+async fn inventory(container: &Storage) -> Result<Vec<SourceArtifact>, RebuildError> {
+    let mut keys = container.list_keys("packages/source/").await?;
     keys.sort_unstable();
     keys.dedup();
     keys.iter()
@@ -60,7 +59,7 @@ async fn inventory(container: &ContainerClient) -> Result<Vec<SourceArtifact>, R
 }
 
 fn is_missing(error: &RebuildError) -> bool {
-    matches!(error, RebuildError::Storage(source) if matches!(source.kind(), ErrorKind::HttpResponse {status, ..} if *status == azure_core::StatusCode::NotFound))
+    matches!(error, RebuildError::Storage(source) if source.is_not_found())
 }
 
 /// Rebuilds the source index, optionally recreating descriptions from every archive.
@@ -71,7 +70,7 @@ fn is_missing(error: &RebuildError) -> bool {
 ///
 /// # Errors
 /// Reports missing descriptions, invalid archives/metadata, and storage failures.
-pub async fn rebuild(container: &ContainerClient, full: bool) -> Result<usize, RebuildError> {
+pub async fn rebuild(container: &Storage, full: bool) -> Result<usize, RebuildError> {
     let artifacts = inventory(container).await?;
     let mut records = Vec::new();
     let mut repairs = Vec::new();
@@ -79,14 +78,15 @@ pub async fn rebuild(container: &ContainerClient, full: bool) -> Result<usize, R
         let key = artifact.description_key();
         let bytes = if full {
             let archive_key = artifact.archive_key();
-            let archive = storage::read_bounded(container, &archive_key, MAX_ARCHIVE).await?;
+            let archive = container.read_bounded(&archive_key, MAX_ARCHIVE).await?;
             let package = artifact.package().to_owned();
             let bytes = tokio::task::spawn_blocking(move || {
                 r_archive::source_description(&archive, &package)
             })
             .await?
             .map_err(|e| invalid(&archive_key, e))?;
-            let saved = storage::read_bounded(container, &key, MAX_DESCRIPTION)
+            let saved = container
+                .read_bounded(&key, MAX_DESCRIPTION)
                 .await
                 .map_err(RebuildError::from);
             match saved {
@@ -101,7 +101,8 @@ pub async fn rebuild(container: &ContainerClient, full: bool) -> Result<usize, R
             }
             bytes
         } else {
-            storage::read_bounded(container, &key, MAX_DESCRIPTION)
+            container
+                .read_bounded(&key, MAX_DESCRIPTION)
                 .await
                 .map_err(RebuildError::from)
                 .map_err(|error| {
@@ -116,21 +117,23 @@ pub async fn rebuild(container: &ContainerClient, full: bool) -> Result<usize, R
     }
     let (text, compressed) = index::render(records)?;
     for (key, bytes) in repairs {
-        storage::write(container, &key, bytes, "text/plain; charset=utf-8").await?;
+        container
+            .write(&key, bytes, "text/plain; charset=utf-8")
+            .await?;
     }
-    storage::write(
-        container,
-        &Target::Source.index_key(IndexFormat::Gzip),
-        compressed,
-        "application/gzip",
-    )
-    .await?;
-    storage::write(
-        container,
-        &Target::Source.index_key(IndexFormat::Plain),
-        text.into_bytes(),
-        "text/plain; charset=utf-8",
-    )
-    .await?;
+    container
+        .write(
+            &Target::Source.index_key(IndexFormat::Gzip),
+            compressed,
+            "application/gzip",
+        )
+        .await?;
+    container
+        .write(
+            &Target::Source.index_key(IndexFormat::Plain),
+            text.into_bytes(),
+            "text/plain; charset=utf-8",
+        )
+        .await?;
     Ok(artifacts.len())
 }

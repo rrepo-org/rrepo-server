@@ -1,3 +1,4 @@
+use crate::storage::Storage;
 use axum::{
     Router,
     extract::{Path, State},
@@ -5,12 +6,11 @@ use axum::{
     response::Response,
     routing::get,
 };
-use azure_storage_blobs::prelude::ContainerClient;
 
 use super::{ReadError, blob_response};
 use crate::repository::{Platform, RSeries, Target};
 
-pub(super) fn routes() -> Router<ContainerClient> {
+pub(super) fn routes() -> Router<Storage> {
     Router::new()
         .route("/src/contrib/{archive}", get(source))
         .route("/bin/windows/contrib/{r_series}/{archive}", get(windows))
@@ -25,7 +25,7 @@ pub(super) fn routes() -> Router<ContainerClient> {
 }
 
 async fn source(
-    State(container): State<ContainerClient>,
+    State(container): State<Storage>,
     Path(filename): Path<String>,
     method: Method,
 ) -> Result<Response, ReadError> {
@@ -33,7 +33,7 @@ async fn source(
 }
 
 async fn windows(
-    State(container): State<ContainerClient>,
+    State(container): State<Storage>,
     Path((series, filename)): Path<(String, String)>,
     method: Method,
 ) -> Result<Response, ReadError> {
@@ -44,7 +44,7 @@ async fn windows(
 }
 
 async fn macos(
-    State(container): State<ContainerClient>,
+    State(container): State<Storage>,
     Path((platform, series, filename)): Path<(String, String, String)>,
     method: Method,
 ) -> Result<Response, ReadError> {
@@ -56,7 +56,7 @@ async fn macos(
 }
 
 async fn linux(
-    State(container): State<ContainerClient>,
+    State(container): State<Storage>,
     Path((platform, series, filename)): Path<(String, String, String)>,
     method: Method,
 ) -> Result<Response, ReadError> {
@@ -68,7 +68,7 @@ async fn linux(
 }
 
 async fn archive(
-    container: &ContainerClient,
+    container: &Storage,
     target: Target,
     filename: &str,
     method: Method,

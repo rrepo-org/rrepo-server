@@ -11,7 +11,8 @@ Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
 owns startup and command dispatch. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
-and HTTP errors. `storage.rs` handles Azure blob I/O. The `repository/` module coordinates
+and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
+and `s3.rs`. The `repository/` module coordinates
 rebuilds, with object-key rules in `layout.rs` and metadata validation/index
 assembly in `index.rs`. `lib.rs` declares modules and exports the public API.
 
@@ -22,22 +23,52 @@ cargo run --manifest-path server/Cargo.toml -p rrepo-server
 ```
 
 The compiled `rrepo-server` binary accepts the same configuration. No config file
-or subcommand is required. Storage settings are mandatory; Azurite credentials
-are used only by the integration test.
+or subcommand is required. Select a provider and an existing bucket; credentials
+come from that provider's SDK.
 
 | Flag | Environment variable | Purpose |
 | --- | --- | --- |
-| `--endpoint` | `RREPO_BLOB_ENDPOINT` | Blob service URL; include the account path for Azurite |
-| `--container` | `RREPO_CONTAINER` | Existing Azure Blob container (equivalent to a bucket) |
-| `--account` | `RREPO_STORAGE_ACCOUNT` | Storage account name |
-| `--access-key` | `RREPO_STORAGE_KEY` | Storage account key |
+| `--storage azure\|s3` | `RREPO_STORAGE` | Storage provider (required) |
+| `--bucket` | `RREPO_BUCKET` | Existing Azure blob container or S3 bucket (required) |
+| `--endpoint` | `RREPO_ENDPOINT` | Optional service URL override; include the account path for Azurite |
+| `--azure-storage-account` | `RREPO_AZURE_STORAGE_ACCOUNT` | Azure storage account name (required for Azure) |
+| `--azure-credential` | `RREPO_AZURE_CREDENTIAL` | `managed-identity` (default), `developer-tools`, or `workload-identity` |
+| `--azure-ca-cert` | `RREPO_AZURE_CA_CERT` | Optional additional trusted PEM certificate for a custom Azure endpoint |
+| `--s3-force-path-style` | `RREPO_S3_FORCE_PATH_STYLE` | Path-style S3 addressing for an emulator or compatible service |
 | `--listen` | `RREPO_LISTEN` | HTTP address, defaults to `127.0.0.1:8080` |
 
-Configuration and container access are checked at startup. Startup does not
-list archives, create containers, extract descriptions, or rebuild indexes.
-Use `RUST_LOG` to control logging; Ctrl-C or SIGTERM shuts it
-down gracefully. This prototype uses shared-key storage access and has no HTTP
-authentication yet.
+Azure uses `azure_identity` 1.0 credential implementations. Managed identity is
+the default for deployment; `developer-tools` uses developer logins such as
+Azure CLI, and `workload-identity` uses the SDK's workload identity environment
+configuration. The public Azure service endpoint is derived from the storage
+account unless overridden. Entra authentication requires HTTPS.
+
+```sh
+rrepo-server --storage azure --azure-storage-account mypackages --bucket cran
+
+# Developer login already established with Azure CLI or another supported tool.
+rrepo-server --storage azure --azure-storage-account mypackages --bucket cran \
+  --azure-credential developer-tools
+```
+
+S3 uses the AWS SDK's normal credential and region provider chains, including
+standard environment variables, profiles, and workload credentials. There are
+no duplicate application flags for AWS keys or region.
+
+```sh
+AWS_PROFILE=development AWS_REGION=eu-central-1 \
+  rrepo-server --storage s3 --bucket my-r-packages
+```
+
+Configuration and bucket access are checked at startup. Startup does not
+list archives, create buckets, extract descriptions, or rebuild indexes.
+Use `RUST_LOG` to control logging; Ctrl-C or SIGTERM shuts it down gracefully.
+HTTP routes remain read-only and have no HTTP authentication yet. Serving needs
+read access; rebuilding additionally needs list and write access.
+
+This replaces the previous Azure-only `--container`, `--account`, and
+`--access-key` options and their environment variables. The endpoint environment
+variable is now `RREPO_ENDPOINT`.
 
 HTTP contribution paths:
 
@@ -143,24 +174,33 @@ cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locke
 
 Documentation tests run separately because Nextest does not run them.
 
-The integration tests require a running Docker daemon. Testcontainers starts
-Azurite on dynamically assigned ports, creates and seeds a temporary container,
-then checks that raw HTTP blob access is unavailable, streamed downloads, empty
-and missing files, HEAD requests, and rejection of writes. Testcontainers
-removes the emulator afterward. No Azure account is needed.
-The repository test seeds four pinned source archives from three finccam packages,
-invokes the real rebuild CLI, starts the actual server process, and verifies
-CRAN responses, restart behavior, missing/altered-description recovery, and
-direct bucket additions/deletions. It compares storage ETags before and after
-serving to ensure startup does not write. The fixtures and their provenance are
+The integration tests require a running Docker daemon. Shared scenarios live in
+`tests/scenarios/`; `tests/support/` handles backend provisioning, subprocesses,
+and fixture bytes. Each scenario runs against Azure and S3. Environment changes
+are confined to child processes; tests do not alter the runner's credentials.
+
+- **Azure:** Testcontainers starts Azurite with HTTPS and OAuth basic mode. The
+  fixture generates a temporary CA/server certificate and serves a dummy token
+  from a local App Service-style identity endpoint. The actual CLI uses the real
+  `ManagedIdentityCredential` to obtain that token. Azurite checks basic token
+  claims, not signatures or RBAC. No Azure account, shared keys, or SAS is needed.
+- **S3:** Testcontainers starts a pinned LocalStack Community `4.5.0` image. The
+  actual CLI loads dummy AWS credentials and region through the normal SDK chain.
+  This is a legacy, account-free fixture image; current LocalStack distribution
+  requirements differ. The fixture checks object operations, not AWS IAM fidelity.
+
+Testcontainers removes the emulators afterward. Tests check streamed downloads,
+empty/missing files, HEAD requests, rejection of writes, and unavailable raw blob
+routes. The repository scenario seeds four pinned source archives from three
+finccam packages, invokes both rebuild modes, and checks restart behavior,
+missing/altered-description recovery, and direct bucket additions/deletions.
+Storage ETags before and after serving verify that startup does not write.
+
+The binary scenario seeds all 17 published archives from the pinned Sentry and
+Azure Identity releases, with explicit per-target indexes. It checks exact bytes,
+both index formats, platform/R-series separation, HEAD, write rejection, and
+invalid paths. ISO currencies remains source-only. Fixtures and provenance are
 in `server/crates/rrepo-server/tests/fixtures/`.
-The binary route test seeds all 17 published binary archives from the pinned
-Sentry and Azure Identity releases, along with explicit per-target indexes.
-It checks exact downloads, both index formats, platform/R-series separation,
-HEAD, write rejection, and invalid paths. ISO currencies remains source-only.
-The fixture enables Azurite's loose mode because the SDK requests CRC64 headers
-on small ranged reads, which Azurite does not implement. Downloads are compared
-byte-for-byte in the test; Azure CRC64 behavior is not covered by the emulator.
 
 See `server/crates/r-archive/VENDORED.md` for the upstream revision, license,
 and local changes.

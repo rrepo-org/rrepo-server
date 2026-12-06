@@ -1,80 +1,41 @@
-use std::error::Error;
-
-use azure_storage::{CloudLocation, StorageCredentials};
-use azure_storage_blobs::prelude::{ClientBuilder, ContainerClient};
+use crate::support::{Fixture, TestResult};
 use reqwest::{Client, Method, StatusCode};
-use testcontainers_modules::{
-    azurite::{Azurite, BLOB_PORT},
-    testcontainers::runners::AsyncRunner,
-};
-use tokio::net::TcpListener;
 
-type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
-
-#[tokio::test]
-async fn reads_azurite_without_exposing_mutations() -> TestResult {
-    // The SDK requests CRC64 on small ranged reads; Azurite does not implement it.
-    let emulator = Azurite::default().with_loose().start().await?;
-    let host = emulator.get_host().await?;
-    let port = emulator.get_host_port_ipv4(BLOB_PORT).await?;
-    let container = ClientBuilder::with_location(
-        CloudLocation::Custom {
-            account: "devstoreaccount1".into(),
-            uri: format!("http://{host}:{port}/devstoreaccount1"),
-        },
-        StorageCredentials::emulator(),
-    )
-    .container_client("read-only-test");
-    container.create().await?;
+pub async fn run(fixture: &Fixture) -> TestResult {
+    let container = &fixture.storage;
     let payload = vec![42_u8; 2 * 1024 * 1024 + 17];
-    seed(&container, &payload).await?;
+    seed(container, &payload).await?;
 
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}", listener.local_addr()?);
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let app = rrepo_server::router(container.clone());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-            })
-            .await
-    });
-    let http = Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    let server = fixture.serve().await?;
+    let http = &server.http;
+    let base = &server.base;
     assert_eq!(
         http.get(format!("{base}/healthz")).send().await?.status(),
         StatusCode::OK
     );
-    assert_listing_unavailable(&http, &base).await?;
-    assert_downloads(&http, &base, &payload).await?;
-    assert_read_only(&http, &base).await?;
+    assert_listing_unavailable(http, base).await?;
+    assert_downloads(http, base, &payload).await?;
+    assert_read_only(http, base).await?;
 
     // The failed HTTP writes must leave the fixture unchanged.
     assert_eq!(
-        container
-            .blob_client("packages/source/example/1.0/example_1.0.tar.gz")
-            .get_content()
+        fixture
+            .read("packages/source/example/1.0/example_1.0.tar.gz")
             .await?,
         payload
     );
     assert_eq!(
         container
-            .blob_client("packages/source/empty/1.0/empty_1.0.tar.gz")
-            .get_properties()
+            .properties("packages/source/empty/1.0/empty_1.0.tar.gz")
             .await?
-            .blob
-            .properties
             .content_length,
         0
     );
-    let _ = stop.send(());
-    server.await??;
+    server.stop().await?;
     Ok(())
 }
 
-async fn seed(container: &ContainerClient, payload: &[u8]) -> TestResult {
+async fn seed(container: &rrepo_server::storage::Storage, payload: &[u8]) -> TestResult {
     for (name, body) in [
         (
             "indexes/source/PACKAGES",
@@ -88,9 +49,7 @@ async fn seed(container: &ContainerClient, payload: &[u8]) -> TestResult {
         ("names/space and % sign.txt", b"special key".to_vec()),
     ] {
         container
-            .blob_client(name)
-            .put_block_blob(body)
-            .content_type("application/octet-stream")
+            .write(name, body, "application/octet-stream")
             .await?;
     }
     Ok(())

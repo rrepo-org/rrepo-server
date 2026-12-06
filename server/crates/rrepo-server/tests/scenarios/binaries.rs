@@ -1,18 +1,11 @@
-use std::{collections::BTreeMap, error::Error, io::Write, path::PathBuf};
+use std::{collections::BTreeMap, io::Write};
 
-use azure_storage::{CloudLocation, StorageCredentials};
-use azure_storage_blobs::prelude::{ClientBuilder, ContainerClient};
+use crate::support::{Fixture as BackendFixture, TestResult, fixture_bytes};
 use flate2::{Compression, write::GzEncoder};
 use r_packages::{PackageRecord, Packages};
 use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use testcontainers_modules::{
-    azurite::{Azurite, BLOB_PORT},
-    testcontainers::runners::AsyncRunner,
-};
 
-type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 type Indexes = BTreeMap<(String, String), Vec<PackageRecord>>;
 
 #[derive(Deserialize)]
@@ -29,21 +22,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn read(path: &str, digest: &str) -> TestResult<Vec<u8>> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(path);
-        let bytes = std::fs::read(path)?;
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest);
-        Ok(bytes)
-    }
-
     fn archive(&self) -> TestResult<Vec<u8>> {
-        Self::read(&self.file, &self.sha256)
+        fixture_bytes(&self.file, &self.sha256)
     }
 
     fn record(&self) -> TestResult<PackageRecord> {
-        let bytes = Self::read(&self.description_file, &self.description_sha256)?;
+        let bytes = fixture_bytes(&self.description_file, &self.description_sha256)?;
         let document = Packages::parse(std::str::from_utf8(&bytes)?);
         assert!(document.validate().is_empty());
         assert_eq!(document.len(), 1);
@@ -69,42 +53,15 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-async fn serves_real_binary_archives_and_explicit_target_indexes() -> TestResult {
-    // The Rust SDK's CRC64 range header is unsupported by Azurite strict mode.
-    let emulator = Azurite::default().with_loose().start().await?;
-    let endpoint = format!(
-        "http://{}:{}/devstoreaccount1",
-        emulator.get_host().await?,
-        emulator.get_host_port_ipv4(BLOB_PORT).await?
-    );
-    let container = ClientBuilder::with_location(
-        CloudLocation::Custom {
-            account: "devstoreaccount1".into(),
-            uri: endpoint,
-        },
-        StorageCredentials::emulator(),
-    )
-    .container_client("binary-routes");
-    container.create().await?;
+pub async fn run(backend: &BackendFixture) -> TestResult {
+    let container = &backend.storage;
     let fixtures: Vec<Fixture> =
-        serde_json::from_str(include_str!("fixtures/binary-manifest.json"))?;
+        serde_json::from_str(include_str!("../fixtures/binary-manifest.json"))?;
     assert_eq!(fixtures.len(), 17);
-    let indexes = seed_archives(&container, &fixtures).await?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}", listener.local_addr()?);
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let app = rrepo_server::router(container.clone());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-            })
-            .await
-    });
-    let http = Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    let indexes = seed_archives(container, &fixtures).await?;
+    let server = backend.serve().await?;
+    let http = &server.http;
+    let base = &server.base;
     for (contrib, _) in indexes.keys() {
         assert_eq!(
             http.get(format!("{base}{contrib}/PACKAGES"))
@@ -114,11 +71,11 @@ async fn serves_real_binary_archives_and_explicit_target_indexes() -> TestResult
             StatusCode::NOT_FOUND
         );
     }
-    check_indexes(&container, &http, &base, indexes).await?;
+    check_indexes(container, http, base, indexes).await?;
     for fixture in &fixtures {
         let bytes = fixture.archive()?;
         let url = format!("{base}{}/{}", fixture.contrib, fixture.filename);
-        assert_download(&http, &url, &bytes, fixture.content_type()).await?;
+        assert_download(http, &url, &bytes, fixture.content_type()).await?;
         assert_eq!(
             http.get(format!("{base}/blobs/{}", fixture.key))
                 .send()
@@ -127,19 +84,19 @@ async fn serves_real_binary_archives_and_explicit_target_indexes() -> TestResult
             StatusCode::NOT_FOUND
         );
     }
-    check_rejected_paths(&http, &base).await?;
-    let _ = stop.send(());
-    server.await??;
+    check_rejected_paths(http, base).await?;
+    server.stop().await?;
     Ok(())
 }
 
-async fn seed_archives(container: &ContainerClient, fixtures: &[Fixture]) -> TestResult<Indexes> {
+async fn seed_archives(
+    container: &rrepo_server::storage::Storage,
+    fixtures: &[Fixture],
+) -> TestResult<Indexes> {
     let mut indexes: Indexes = BTreeMap::new();
     for fixture in fixtures {
         container
-            .blob_client(&fixture.key)
-            .put_block_blob(fixture.archive()?)
-            .content_type(fixture.content_type())
+            .write(&fixture.key, fixture.archive()?, fixture.content_type())
             .await?;
         indexes
             .entry((fixture.contrib.clone(), fixture.index_prefix.clone()))
@@ -150,7 +107,7 @@ async fn seed_archives(container: &ContainerClient, fixtures: &[Fixture]) -> Tes
 }
 
 async fn check_indexes(
-    container: &ContainerClient,
+    container: &rrepo_server::storage::Storage,
     http: &Client,
     base: &str,
     indexes: Indexes,
@@ -165,9 +122,7 @@ async fn check_indexes(
             ("PACKAGES.gz", encoder.finish()?, "application/gzip"),
         ] {
             container
-                .blob_client(format!("{prefix}/{filename}"))
-                .put_block_blob(bytes.clone())
-                .content_type(content_type)
+                .write(&format!("{prefix}/{filename}"), bytes.clone(), content_type)
                 .await?;
             assert_download(
                 http,

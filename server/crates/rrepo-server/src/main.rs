@@ -2,9 +2,9 @@ mod cli;
 
 use std::process::ExitCode;
 
-use azure_storage_blobs::prelude::ContainerClient;
 use clap::Parser;
 use rrepo_server::storage;
+use rrepo_server::storage::Storage;
 use tokio::net::TcpListener;
 
 use cli::{Args, Command};
@@ -15,8 +15,8 @@ enum Error {
     Rebuild(#[from] rrepo_server::repository::RebuildError),
     #[error(transparent)]
     Configuration(#[from] cli::ConfigError),
-    #[error("cannot read configured blob container: {0}")]
-    Storage(#[from] azure_core::Error),
+    #[error("cannot access configured bucket: {0}")]
+    Storage(#[from] storage::Error),
     #[error("server I/O failed: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -43,16 +43,10 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn connect(args: &Args) -> Result<ContainerClient, Error> {
+async fn connect(args: &Args) -> Result<Storage, Error> {
     args.validate()?;
-    let container = storage::container_client(
-        &args.endpoint,
-        &args.account,
-        &args.access_key,
-        &args.container,
-    );
-    // Validate access without creating the container or writing any blobs.
-    storage::check_access(&container).await?;
+    let container = args.connect().await?;
+    container.check_access().await?;
     Ok(container)
 }
 
@@ -77,7 +71,7 @@ async fn serve(args: &Args) -> Result<(), Error> {
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
     };
-    tracing::info!(address = %listener.local_addr()?, container = %args.container, "serving read-only blobs");
+    tracing::info!(address = %listener.local_addr()?, bucket = %args.bucket, "serving read-only blobs");
     axum::serve(listener, rrepo_server::router(container))
         .with_graceful_shutdown(shutdown)
         .await?;
