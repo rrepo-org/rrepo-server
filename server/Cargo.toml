@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = ["crates/r-archive", "crates/rrepo-server"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
