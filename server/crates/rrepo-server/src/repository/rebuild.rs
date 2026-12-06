@@ -198,6 +198,9 @@ async fn refresh_target(
             "text/plain; charset=utf-8",
         ),
     ] {
+        if let Some(bar) = &publication {
+            bar.set_message(format!("Saving · {}", target.index_key(format)));
+        }
         storage_client
             .write(&target.index_key(format), bytes, content_type)
             .await
@@ -221,83 +224,99 @@ async fn record(
     full: bool,
     progress: Option<&MultiProgress>,
 ) -> Result<PackageRecord, Error> {
-    let key = artifact.description_key();
-    let bytes = description(storage_client, artifact, full, progress).await?;
-    let description = metadata::parse(&bytes, &key)?;
-    let record = index::record(artifact, &description)?;
-    if full {
-        repair_description(storage_client, &key, bytes, progress).await?;
+    let progress = progress
+        .filter(|_| full)
+        .map(|group| group.add(cliclack::progress_bar(0).with_download_template()));
+    let result = async {
+        let key = artifact.description_key();
+        let bytes = description(storage_client, artifact, full, progress.as_ref()).await?;
+        let description = metadata::parse(&bytes, &key)?;
+        let record = index::record(artifact, &description)?;
+        let repaired =
+            full && repair_description(storage_client, artifact, bytes, progress.as_ref()).await?;
+        Ok::<_, Error>((record, repaired))
     }
-    Ok(record)
+    .await;
+    match result {
+        Ok((record, repaired)) => {
+            if let Some(bar) = progress {
+                let status = if repaired {
+                    "Updated DESCRIPTION"
+                } else {
+                    "Verified"
+                };
+                bar.stop(format!("{status} · {}", artifact.repository_path()));
+            }
+            Ok(record)
+        }
+        Err(error) => {
+            if let Some(bar) = progress {
+                bar.error(format!("Failed · {}", artifact.repository_path()));
+            }
+            Err(error)
+        }
+    }
 }
 
 async fn repair_description(
     storage_client: &StorageClient,
-    key: &str,
+    artifact: &Artifact,
     bytes: Vec<u8>,
-    progress: Option<&MultiProgress>,
-) -> Result<(), Error> {
-    let unchanged = match storage_client.read_bounded(key, MAX_DESCRIPTION).await {
+    progress: Option<&ProgressBar>,
+) -> Result<bool, Error> {
+    let key = artifact.description_key();
+    if let Some(bar) = progress {
+        bar.set_message(format!(
+            "Checking DESCRIPTION · {}",
+            artifact.repository_path()
+        ));
+    }
+    let unchanged = match storage_client.read_bounded(&key, MAX_DESCRIPTION).await {
         Ok(saved) => saved == bytes,
         Err(storage::ReadError::Storage(error)) if error.is_not_found() => false,
         Err(storage::ReadError::TooLarge { .. }) => false,
         Err(error) => return Err(error.into()),
     };
     if !unchanged {
-        let publication = progress.map(|group| {
-            let bar = group.add(cliclack::spinner());
-            bar.start(format!("Saving · {key}"));
-            bar
-        });
+        if let Some(bar) = progress {
+            bar.set_message(format!(
+                "Saving DESCRIPTION · {}",
+                artifact.repository_path()
+            ));
+        }
         storage_client
-            .write(key, bytes, "text/plain; charset=utf-8")
+            .write(&key, bytes, "text/plain; charset=utf-8")
             .await
             .map_err(Error::Publish)?;
-        if let Some(bar) = publication {
-            bar.stop(format!("Saved · {key}"));
-        }
     }
-    Ok(())
+    Ok(!unchanged)
 }
 
 async fn description(
     storage_client: &StorageClient,
     artifact: &Artifact,
     full: bool,
-    progress: Option<&MultiProgress>,
+    progress: Option<&ProgressBar>,
 ) -> Result<Vec<u8>, Error> {
     if full {
         let key = artifact.archive_key();
-        let download = progress.map(|group| {
-            let bar = group.add(cliclack::progress_bar(0).with_download_template());
+        if let Some(bar) = progress {
             bar.start(format!("Downloading · {}", artifact.repository_path()));
-            bar
-        });
-        let archive = storage_client
-            .read_bounded_with_progress(&key, MAX_ARCHIVE, download.as_ref())
-            .await?;
-        if let Some(bar) = download {
-            bar.stop(format!("Downloaded · {}", artifact.repository_path()));
         }
-        let extraction = progress.map(|group| {
-            let bar = group.add(cliclack::spinner());
-            bar.start(format!(
+        let archive = storage_client
+            .read_bounded_with_progress(&key, MAX_ARCHIVE, progress)
+            .await?;
+        if let Some(bar) = progress {
+            bar.clone().with_spinner_template().start(format!(
                 "Extracting DESCRIPTION · {}",
                 artifact.repository_path()
             ));
-            bar
-        });
+        }
         let package = artifact.package().to_owned();
         let description =
             tokio::task::spawn_blocking(move || r_archive::package_description(&archive, &package))
                 .await?
                 .map_err(|error| invalid(&key, error))?;
-        if let Some(bar) = extraction {
-            bar.stop(format!(
-                "Extracted DESCRIPTION · {}",
-                artifact.repository_path()
-            ));
-        }
         return Ok(description);
     }
     let key = artifact.description_key();

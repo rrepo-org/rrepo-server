@@ -73,6 +73,9 @@ pub async fn delete(
     }
     match delete_locked(storage_client, &artifacts, progress).await {
         Ok(count) => {
+            if let Some(progress) = progress {
+                progress.set_message("Releasing writer lock");
+            }
             lock.release(storage_client).await?;
             if let Some(progress) = progress {
                 progress.inc(1);
@@ -97,6 +100,12 @@ async fn delete_locked(
             .delete(&artifact.archive_key())
             .await
             .map_err(Error::Publish)?;
+        if let Some(progress) = progress {
+            progress.set_message(format!(
+                "Deleting DESCRIPTION · {}",
+                artifact.repository_path()
+            ));
+        }
         storage_client
             .delete(&artifact.description_key())
             .await
@@ -109,7 +118,7 @@ async fn delete_locked(
         }
     }
     if let Some(progress) = progress {
-        progress.set_message("Rebuilding affected indexes and releasing writer lock");
+        progress.set_message("Rebuilding affected indexes");
     }
     rebuild::refresh(storage_client, &targets, None).await?;
     Ok(artifacts.len())

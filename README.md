@@ -352,8 +352,11 @@ prompts when stdin and stderr are terminals. Noninteractive commands report
 missing information through miette instead of waiting for input.
 
 Interactive uploads and rebuilds use native Cliclack multiprogress. Each archive
-upload and DESCRIPTION extraction has its own spinner; full rebuild downloads
-show measured byte progress. Each target has an index-publication bar, and rebuild
+has one line whose status changes as it is processed. Full rebuilds
+show measured download bytes, then switch the same line to a spinner for
+extraction, DESCRIPTION comparison, and optional replacement. Uploads use one
+spinner through extraction, validation, archive upload, and DESCRIPTION saving.
+Each target has an index-publication bar, and rebuild
 also reports overall archive/index completion through lock release. Group timers
 start after input prompts. Delete retains its archive-count progress bar. Commands
 finish their progress groups and close the form on success, error, or cancellation.

@@ -208,54 +208,56 @@ async fn upload_one(
     input: &Upload,
     progress: Option<&cliclack::MultiProgress>,
 ) -> Result<(), Error> {
-    let directory = std::env::current_dir()?;
-    let path_label = input
-        .path
-        .strip_prefix(&directory)
-        .unwrap_or(&input.path)
-        .display();
-    let extraction = progress.map(|group| {
+    let label = input.artifact.repository_path();
+    let progress = progress.map(|group| {
         let bar = group.add(cliclack::spinner());
-        bar.start(format!("Extracting DESCRIPTION · {path_label}"));
+        bar.start(format!("Extracting DESCRIPTION · {label}"));
         bar
     });
-    let path = input.path.clone();
-    let (archive, description) = tokio::task::spawn_blocking(move || read_archive(&path)).await??;
-    if let Some(bar) = extraction {
-        bar.stop(format!("Extracted DESCRIPTION · {path_label}"));
+    let result = async {
+        let path = input.path.clone();
+        let (archive, description) =
+            tokio::task::spawn_blocking(move || read_archive(&path)).await??;
+        if let Some(bar) = &progress {
+            bar.set_message(format!("Validating · {label}"));
+        }
+        // Recheck identity in case a local file changed since interactive preparation.
+        let key = input.artifact.archive_key();
+        let record = metadata::parse(&description, &key)?;
+        metadata::validate_artifact(&input.artifact, &record)?;
+        let content_type = if key.ends_with(".zip") {
+            "application/zip"
+        } else {
+            "application/gzip"
+        };
+        if let Some(bar) = &progress {
+            bar.set_message(format!("Uploading archive · {label}"));
+        }
+        storage_client
+            .write(&key, archive, content_type)
+            .await
+            .map_err(Error::Publish)?;
+        if let Some(bar) = &progress {
+            bar.set_message(format!("Saving DESCRIPTION · {label}"));
+        }
+        storage_client
+            .write(
+                &input.artifact.description_key(),
+                description,
+                "text/plain; charset=utf-8",
+            )
+            .await
+            .map_err(Error::Publish)?;
+        Ok::<_, Error>(())
     }
-    // Recheck identity in case a local file changed since interactive preparation.
-    let key = input.artifact.archive_key();
-    let record = metadata::parse(&description, &key)?;
-    metadata::validate_artifact(&input.artifact, &record)?;
-    let content_type = if key.ends_with(".zip") {
-        "application/zip"
-    } else {
-        "application/gzip"
-    };
-    let publication = progress.map(|group| {
-        let bar = group.add(cliclack::spinner());
-        bar.start(format!("Uploading · {}", input.artifact.repository_path()));
-        bar
-    });
-    storage_client
-        .write(&key, archive, content_type)
-        .await
-        .map_err(Error::Publish)?;
-    storage_client
-        .write(
-            &input.artifact.description_key(),
-            description,
-            "text/plain; charset=utf-8",
-        )
-        .await
-        .map_err(Error::Publish)?;
-    if let Some(bar) = publication {
-        bar.stop(format!("Uploaded · {}", input.artifact.repository_path()));
-    } else {
-        tracing::info!(artifact = %input.artifact.repository_path(), "uploaded package");
+    .await;
+    match (&progress, &result) {
+        (Some(bar), Ok(())) => bar.stop(format!("Uploaded · {label}")),
+        (Some(bar), Err(_)) => bar.error(format!("Failed · {label}")),
+        (None, Ok(())) => tracing::info!(artifact = %label, "uploaded package"),
+        (None, Err(_)) => {}
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
