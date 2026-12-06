@@ -51,46 +51,22 @@ fn select_files(mut force: bool) -> Result<(Vec<PathBuf>, bool), Error> {
     let mut candidates = Vec::new();
     discover_archives(Path::new("."), &mut candidates)?;
     candidates.sort();
-    let mut paths = Vec::new();
-    let mut manual = candidates.is_empty();
-    if manual {
-        cliclack::log::info("No archives found in the current directory tree.")?;
-    } else {
-        cliclack::log::info(
-            "Archives in the current directory tree.\nType to filter, Space to select, Enter to continue.",
-        )?;
-        let mut picker = cliclack::multiselect("Package archives")
-            .filter_mode()
-            .max_rows(10);
-        for path in candidates {
-            let label = path.display().to_string();
-            picker = picker.item(Some(path), label, "");
-        }
-        let selected = picker
-            .item(None, "Enter another path manually", "Files elsewhere")
-            .interact()?;
-        manual = selected.contains(&None);
-        paths.extend(selected.into_iter().flatten());
+    if candidates.is_empty() {
+        return Err(Error::InputRequired(
+            "No .tar.gz, .tgz, or .zip archives found in the current directory tree. Run from a directory containing archives, or pass one explicitly: rrepo-server upload <file>".into(),
+        ));
     }
-    while manual {
-        let path: String = cliclack::input("Package archive")
-            .placeholder("Type or paste the path to an archive")
-            .validate(|value: &String| {
-                if Path::new(value).is_file() {
-                    Ok(())
-                } else {
-                    Err("Choose an existing file")
-                }
-            })
-            .interact()?;
-        let path = PathBuf::from(path);
-        if !paths.contains(&path) {
-            paths.push(path);
-        }
-        manual = cliclack::confirm("Add another archive?")
-            .initial_value(false)
-            .interact()?;
+    cliclack::log::info(
+        "Archives in the current directory tree.\nType to filter, Space to select, Enter to continue.",
+    )?;
+    let mut picker = cliclack::multiselect("Package archives")
+        .filter_mode()
+        .max_rows(10);
+    for path in candidates {
+        let label = path.display().to_string();
+        picker = picker.item(path, label, "");
     }
+    let paths = picker.interact()?;
     if !force {
         force = cliclack::confirm("Allow replacing existing artifacts?")
             .initial_value(false)

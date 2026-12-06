@@ -307,9 +307,9 @@ opens Cliclack's searchable multiselect with `.tar.gz`, `.tgz`, and `.zip` files
 from the current directory tree, with no depth limit. Build/output
 directories and Git-ignored files are included; hidden directories and directory
 symlinks are not traversed. Paths are sorted, with nothing selected initially:
-type to filter, Space to select, and Enter to continue. Choose "Enter another
-path manually" to type or paste a file path; when no
-archives are discovered, path entry opens directly. The form then asks explicitly
+type to filter, Space to select, and Enter to continue. There is no manual path
+entry in this form. If no archives are found, run from a directory containing
+archives or supply one explicitly with `upload <file>`. The form then asks explicitly
 whether to allow replacement. Missing metadata is requested
 separately for each file; answers do not carry over to another archive. All files
 are resolved before any publication. An explicit file with missing metadata also
