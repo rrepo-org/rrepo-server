@@ -8,9 +8,9 @@ The Rust workspace lives in `server/`. It currently contains:
 - `rrepo-server`: an Axum server for source and binary repositories, with explicit index rebuilding and local batch upload/delete commands.
 
 Within the server crate, `cli.rs` owns Clap arguments and validation; `main.rs`
-owns CLI startup, argument parsing, logging, and interruption handling.
-`commands/` dispatches to one handler per operation; `ui.rs` owns shared terminal
-presentation and `error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
+owns argument parsing, logging setup, dispatch, and error reporting. Each handler
+in `commands/` owns its connection prompts, form lifecycle, and progress cleanup;
+`error.rs` defines CLI diagnostics. `http/archive.rs` declares source and binary
 archive routes beside their handlers; `http/index.rs` does the same for indexes.
 `http/mod.rs` combines both routers and shares streaming, HEAD handling, headers,
 and HTTP errors. `storage/` provides a concrete Azure/S3 enum, with SDK-specific I/O in `azure.rs`
@@ -27,9 +27,9 @@ Start the server with one command after setting the storage environment variable
 cargo run --manifest-path server/Cargo.toml -p rrepo-server -- serve
 ```
 
-Running `rrepo-server` without a subcommand prints help and exits successfully,
-even when storage environment variables are set. Use `rrepo-server serve` to start
-the server; incomplete configuration still reports the missing fields.
+Clap requires a subcommand and handles missing-command help itself (exit code 2).
+Use `rrepo-server --help` for help with a successful exit, or `rrepo-server serve`
+to start the server; incomplete configuration still reports the missing fields.
 
 The compiled `rrepo-server` binary accepts the same configuration. Serving needs
 explicit storage configuration through flags or environment variables. Interactive

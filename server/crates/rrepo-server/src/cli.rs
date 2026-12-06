@@ -18,7 +18,7 @@ pub(crate) enum Provider {
 #[command(version, about = "Bucket-backed R repository")]
 pub(crate) struct Args {
     #[command(subcommand)]
-    pub(crate) command: Option<Command>,
+    pub(crate) command: Command,
     /// Address on which to serve HTTP.
     #[arg(long, env = "RREPO_LISTEN", default_value = "127.0.0.1:8080")]
     pub(crate) listen: SocketAddr,

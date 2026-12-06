@@ -47,7 +47,7 @@ pub(crate) fn resolve(mut args: Args) -> Result<Args, Error> {
         || args.connection.bucket.is_none()
         || (args.connection.storage == Some(Provider::Azure)
             && args.connection.azure_storage_account.is_none());
-    if !missing || !cli::interactive() || matches!(args.command, Some(Command::Serve)) {
+    if !missing || !cli::interactive() || matches!(args.command, Command::Serve) {
         args.connection.validate()?;
         return Ok(args);
     }
@@ -179,7 +179,7 @@ pub(crate) async fn connect(args: &Args) -> Result<Storage, Error> {
     args.connection.validate()?;
     let container = args.connection.connect().await?;
     container.check_access().await?;
-    if cli::interactive() && !matches!(args.command, Some(Command::Serve)) {
+    if cli::interactive() && !matches!(args.command, Command::Serve) {
         let connection = args.connection.clone();
         if let Err(error) = tokio::task::spawn_blocking(move || remember(&connection)).await? {
             tracing::warn!(%error, "could not save recent connection");

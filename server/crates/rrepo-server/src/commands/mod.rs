@@ -8,23 +8,41 @@ pub(crate) mod upload;
 use crate::{
     Error,
     cli::{Args, Command},
-    connections,
 };
+use std::future::Future;
 
-pub(crate) async fn run(
-    args: Args,
-    progress: &mut Option<cliclack::ProgressBar>,
-) -> Result<(), Error> {
-    let args = tokio::task::spawn_blocking(move || connections::resolve(args)).await??;
+pub(crate) async fn run(args: Args) -> Result<(), Error> {
     match &args.command {
-        None => unreachable!("missing command handled before dispatch"),
-        Some(Command::Serve) => serve::run(&args).await,
-        Some(Command::Rebuild { full }) => rebuild::run(&args, *full).await,
-        Some(Command::Lock) => lock::run(&args).await,
-        Some(Command::Unlock) => unlock::run(&args).await,
-        Some(Command::Upload(options)) => upload::run(&args, options.clone(), progress).await,
-        Some(Command::Delete { package, version }) => {
-            delete::run(&args, package.clone(), version.clone(), progress).await
+        Command::Serve => serve::run(&args).await,
+        Command::Rebuild { full } => {
+            let full = *full;
+            rebuild::run(args, full).await
+        }
+        Command::Lock => lock::run(args).await,
+        Command::Unlock => unlock::run(args).await,
+        Command::Upload(options) => {
+            let options = options.clone();
+            upload::run(args, options).await
+        }
+        Command::Delete { package, version } => {
+            let (package, version) = (package.clone(), version.clone());
+            delete::run(args, package, version).await
+        }
+    }
+}
+
+// Cancel the work, then return to the command so it can finish its own form.
+fn interruptible(
+    operation: impl Future<Output = Result<(), Error>>,
+) -> impl Future<Output = Result<(), Error>> {
+    let operation = Box::pin(operation);
+    async move {
+        tokio::select! {
+            result = operation => result,
+            signal = tokio::signal::ctrl_c() => match signal {
+                Ok(()) => Err(Error::Cancelled),
+                Err(error) => Err(Error::Io(error)),
+            },
         }
     }
 }

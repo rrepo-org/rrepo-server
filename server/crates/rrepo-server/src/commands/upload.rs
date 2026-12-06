@@ -11,33 +11,55 @@ use crate::{
     connections::connect,
 };
 
-pub(crate) async fn run(
-    args: &Args,
-    options: UploadArgs,
-    progress: &mut Option<cliclack::ProgressBar>,
-) -> Result<(), Error> {
-    args.connection.validate()?;
-    let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
-    if cli::interactive() {
-        *progress = Some(cliclack::progress_bar(1));
+pub(crate) async fn run(args: Args, options: UploadArgs) -> Result<(), Error> {
+    let interactive = crate::cli::interactive();
+    if interactive {
+        cliclack::intro("Upload packages")?;
     }
-    let progress = progress.as_ref();
-    if let Some(progress) = progress {
-        progress.start("Connecting to repository");
+    let mut progress = None;
+    let result = super::interruptible(async {
+        let args = tokio::task::spawn_blocking(move || crate::connections::resolve(args)).await??;
+        let (inputs, force) = tokio::task::spawn_blocking(move || prepare(options)).await??;
+        if cli::interactive() {
+            progress = Some(cliclack::progress_bar(1));
+        }
+        let progress = progress.as_ref();
+        if let Some(progress) = progress {
+            progress.start("Connecting to repository");
+        }
+        let storage = connect(&args).await?;
+        let count = repository::upload::upload(&storage, &inputs, force, progress).await?;
+        if let Some(progress) = progress {
+            progress.stop(format!(
+                "Archives uploaded: {count}; affected indexes rebuilt."
+            ));
+        } else {
+            tracing::info!(
+                packages = count,
+                "upload complete; affected indexes rebuilt"
+            );
+        }
+        Ok(())
+    })
+    .await;
+    if let Some(progress) = &progress {
+        progress.clear();
     }
-    let storage = connect(args).await?;
-    let count = repository::upload::upload(&storage, &inputs, force, progress).await?;
-    if let Some(progress) = progress {
-        progress.stop(format!(
-            "Archives uploaded: {count}; affected indexes rebuilt."
-        ));
-    } else {
-        tracing::info!(
-            packages = count,
-            "upload complete; affected indexes rebuilt"
-        );
+    if interactive {
+        match &result {
+            Ok(()) => cliclack::outro("Upload complete.")?,
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                // Keep the operational error if terminal output also fails.
+                let _ = cliclack::outro_cancel(if matches!(error, Error::Cancelled) {
+                    "Upload cancelled."
+                } else {
+                    "Upload failed."
+                });
+            }
+        }
     }
-    Ok(())
+    result
 }
 
 fn prepare(options: UploadArgs) -> Result<(Vec<Upload>, bool), Error> {
