@@ -5,6 +5,8 @@
 Install Rust through [rustup](https://rustup.rs/). The repository pins its toolchain
 in `rust-toolchain.toml`.
 
+Run the following commands from the repository root.
+
 ```sh
 cargo build --workspace --locked
 cargo run -p rrepo-server -- --help
