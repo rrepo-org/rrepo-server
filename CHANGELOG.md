@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Store Linux binaries under R's default name, `<package>_<version>.tar.xz`, instead
   of the `R CMD INSTALL --build` file name, so clients find them without reading
   the index's `File` field.
+- Breaking: Linux binaries stored by 0.1.0 under their build names are no longer
+  recognized. Delete them and upload them again.
 
 ## 0.1.0
 
