@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Store Linux binaries under R's default name, `<package>_<version>.tar.xz`, instead
+  of the `R CMD INSTALL --build` file name, so clients find them without reading
+  the index's `File` field.
+
 ## 0.1.0
 
 Initial release of rrepo-server, a CLI for managing CRAN repositories in object
