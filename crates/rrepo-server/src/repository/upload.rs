@@ -42,7 +42,7 @@ pub fn prepare(path: PathBuf, requested: &RequestedTarget) -> Result<Upload, Err
     let (_, description) = read_archive(&path)?;
     let record = metadata::parse(&description, &path.display().to_string())?;
     let target = metadata::resolve(&path, &record, requested)?;
-    let artifact = Artifact::from_filename(target, filename(&path)?)?;
+    let artifact = Artifact::upload(target, filename(&path)?)?;
     metadata::validate_artifact(&artifact, &record)?;
     Ok(Upload { path, artifact })
 }

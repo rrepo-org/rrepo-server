@@ -13,9 +13,6 @@ self-hosted tool in the RPX/Rrepo ecosystem, separate from the managed Rrepo pro
 
 ## Install
 
-> Version 0.1.0 is being prepared. Release installers and images become available
-> when it is published. Until then, [build from the checkout](CONTRIBUTING.md#build-locally).
-
 macOS or Linux:
 
 ```sh

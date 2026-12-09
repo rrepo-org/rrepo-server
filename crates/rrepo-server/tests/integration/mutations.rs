@@ -307,6 +307,7 @@ async fn check_uploaded(fixture: &Fixture) -> TestResult<BTreeMap<String, Vec<St
         let (directory, filename) = key.rsplit_once('/').unwrap();
         let stem = filename
             .strip_suffix(".tar.gz")
+            .or_else(|| filename.strip_suffix(".tar.xz"))
             .or_else(|| filename.strip_suffix(".tgz"))
             .or_else(|| filename.strip_suffix(".zip"))
             .unwrap();

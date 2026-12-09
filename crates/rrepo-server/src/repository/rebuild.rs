@@ -17,7 +17,10 @@ const MAX_DESCRIPTION: u64 = 1024 * 1024;
     reason = "Repository object keys and archive extensions are case-sensitive"
 )]
 pub(super) fn is_archive(key: &str) -> bool {
-    key.ends_with(".tar.gz") || key.ends_with(".tgz") || key.ends_with(".zip")
+    key.ends_with(".tar.gz")
+        || key.ends_with(".tar.xz")
+        || key.ends_with(".tgz")
+        || key.ends_with(".zip")
 }
 
 /// Lists the authoritative archives in one target.

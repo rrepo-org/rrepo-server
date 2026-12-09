@@ -82,7 +82,10 @@ renv::install("mypackage", type = "both")
 ```
 
 On R 4.6, R selects `/bin/linux/noble-x86_64/contrib/4.6` for matching binaries and
-`/src/contrib` for sources. The indexes remain separate. Use a label matching the
+`/src/contrib` for sources. The indexes remain separate. Linux binaries are stored
+as `<package>_<version>.tar.xz`, the name R uses for `linux.binary` package types
+when an index entry has no `File` field; upload accepts the `.tar.gz` archives that
+`R CMD INSTALL --build` writes and keeps their contents unchanged. Use a label matching the
 client's Ubuntu release and architecture; Ubuntu Noble x86_64 with renv is covered
 by the end-to-end test. Older R versions can use the source repository.
 

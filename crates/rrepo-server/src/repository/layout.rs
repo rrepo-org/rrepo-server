@@ -126,24 +126,18 @@ impl Target {
     }
 
     pub(crate) fn archive_key(&self, filename: &str) -> Option<String> {
-        let extension = match self {
-            Self::Source | Self::Linux { .. } => ".tar.gz",
+        Artifact::stored(self.clone(), filename)
+            .ok()
+            .map(|artifact| artifact.archive_key())
+    }
+
+    fn extension(&self) -> &'static str {
+        match self {
+            Self::Source => ".tar.gz",
             Self::Windows { .. } => ".zip",
             Self::Macos { .. } => ".tgz",
-        };
-        let mut stem = filename.strip_suffix(extension)?;
-        if matches!(self, Self::Linux { .. }) {
-            // R CMD INSTALL --build includes the platform in Linux archive names.
-            if let Some((identity, platform)) = stem.split_once("_R_") {
-                if !valid_platform(platform) {
-                    return None;
-                }
-                stem = identity;
-            }
+            Self::Linux { .. } => ".tar.xz",
         }
-        let (package, version) = stem.split_once('_')?;
-        PackageRecord::builder(package, version).ok()?;
-        Some(format!("{}/{filename}", self.directory()))
     }
 }
 
@@ -161,7 +155,6 @@ pub struct Artifact {
     pub target: Target,
     package: String,
     version: Version,
-    r_triplet: Option<String>,
 }
 
 impl Artifact {
@@ -171,19 +164,25 @@ impl Artifact {
             .ok_or_else(|| invalid(key, "invalid package object path"))?;
         let target = Target::parse_directory(directory)
             .ok_or_else(|| invalid(key, "invalid repository target"))?;
-        Self::from_filename(target, filename)
+        Self::stored(target, filename)
     }
 
-    pub(super) fn from_filename(target: Target, filename: &str) -> Result<Self, Error> {
+    fn stored(target: Target, filename: &str) -> Result<Self, Error> {
+        let stem = filename
+            .strip_suffix(target.extension())
+            .ok_or_else(|| invalid(filename, "archive extension disagrees with target"))?;
+        Self::new(target, stem, filename)
+    }
+
+    /// Accepts `R CMD INSTALL --build` names and stores them under R's default name.
+    pub(super) fn upload(target: Target, filename: &str) -> Result<Self, Error> {
         let extension = match target {
-            Target::Source | Target::Linux { .. } => ".tar.gz",
-            Target::Windows { .. } => ".zip",
-            Target::Macos { .. } => ".tgz",
+            Target::Linux { .. } => ".tar.gz",
+            ref target => target.extension(),
         };
         let mut stem = filename
             .strip_suffix(extension)
             .ok_or_else(|| invalid(filename, "archive extension disagrees with target"))?;
-        let mut r_triplet = None;
         if matches!(target, Target::Linux { .. })
             && let Some((identity, triplet)) = stem.split_once("_R_")
         {
@@ -191,16 +190,19 @@ impl Artifact {
                 return Err(invalid(filename, "invalid platform triplet"));
             }
             stem = identity;
-            r_triplet = Some(triplet.into());
         }
+        Self::new(target, stem, filename)
+    }
+
+    fn new(target: Target, stem: &str, filename: &str) -> Result<Self, Error> {
         let (package, version) = stem
             .split_once('_')
             .ok_or_else(|| invalid(filename, "expected <package>_<version> archive filename"))?;
+        PackageRecord::builder(package, version).map_err(|e| invalid(filename, e))?;
         Ok(Self {
             target,
             package: package.into(),
             version: version.parse().map_err(|e| invalid(filename, e))?,
-            r_triplet,
         })
     }
 
@@ -213,12 +215,7 @@ impl Artifact {
     }
 
     pub(super) fn filename(&self) -> String {
-        let extension = match self.target {
-            Target::Source | Target::Linux { .. } => ".tar.gz",
-            Target::Windows { .. } => ".zip",
-            Target::Macos { .. } => ".tgz",
-        };
-        format!("{}{extension}", self.stem())
+        format!("{}{}", self.stem(), self.target.extension())
     }
 
     #[must_use]
@@ -232,10 +229,6 @@ impl Artifact {
     }
 
     fn stem(&self) -> String {
-        let triplet = self
-            .r_triplet
-            .as_ref()
-            .map_or_else(String::new, |value| format!("_R_{value}"));
-        format!("{}_{}{triplet}", self.package, self.version)
+        format!("{}_{}", self.package, self.version)
     }
 }

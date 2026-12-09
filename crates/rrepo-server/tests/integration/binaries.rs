@@ -39,7 +39,7 @@ async fn check_binaries(backend: &BackendFixture) -> TestResult {
     check_indexes(storage_client, http, base, indexes).await?;
     for &(file, sha256, _, key, contrib, _) in BINARIES {
         let bytes = fixture_bytes(file, sha256)?;
-        let filename = file.rsplit('/').next().unwrap();
+        let filename = key.rsplit('/').next().unwrap();
         let url = format!("{base}{contrib}/{filename}");
         assert_download(http, &url, &bytes, content_type(file)).await?;
         assert_eq!(
@@ -73,7 +73,7 @@ async fn seed_archives(
             description.version().unwrap().as_str(),
         )?
         .field("Built", description.built().unwrap().as_str())?
-        .field("File", file.rsplit('/').next().unwrap())?
+        .field("File", key.rsplit('/').next().unwrap())?
         .build();
         indexes
             .entry((contrib.to_owned(), index_prefix.to_owned()))
@@ -156,6 +156,8 @@ async fn check_rejected_paths(http: &Client, base: &str) -> TestResult {
         "/bin/macosx/big-sur%2Farm64/contrib/4.5/PACKAGES",
         "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/sentry.sdk_0.1.1.zip",
         "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/sentry.sdk_0.1.1_R_x86%2Fy.tar.gz",
+        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/sentry.sdk_0.1.1_R_x86_64-pc-linux-gnu.tar.gz",
+        "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/sentry.sdk_0.1.1.tar.gz",
         "/bin/linux/ubuntu-24.04-x86_64/contrib/4.5/PACKAGES.rds",
     ] {
         assert_eq!(
